@@ -209,7 +209,7 @@ let flushT = null, obT = null;
 const saveOB = () => { clearTimeout(obT); obT = setTimeout(() => LS.set("b6:outbox2", OB), 300); };
 function schedule(ms = 650){ clearTimeout(flushT); flushT = setTimeout(flush, ms); }
 function queue(table, row){
-  clearTimeout(clT); clT = setTimeout(() => { paintStart(); paintStreak(); }, 400);
+  clearTimeout(clT); clT = setTimeout(() => { paintStart(); paintStreak(); paintStrip(); }, 400);
   if (S.local) { LOCAL.save(table, { ...row, updated_at: new Date().toISOString() }); setSync("saved"); return; }
   const k = kOf(table, row);
   OB[k] = { table, row, base: OB[k] ? OB[k].base : (BASE[k] || null), at: Date.now() };
@@ -549,11 +549,9 @@ function dayHeadHtml(){
     <div class="ring" style="--p:${ring}" title="완료 ${st.done}/${st.planned}"><b>${st.done}<small>/${st.planned || 6}</small></b></div>
     <button class="btn ai" data-act="coach">✦ AI 코치</button>
   </div>
-  <div id="startcl">${startClHtml()}</div>
   <div id="ritual">${ritualHtml()}</div>
-  <div id="dday">${ddayHtml()}</div>
-  <div id="recall">${recallHtml()}</div>
-  <div id="netday">${netDayHtml()}</div>
+  <div id="strip">${stripHtml()}</div>
+  <div id="tdp">${panelsHtml()}</div>
   <div class="sheet focus" data-ink="day" style="--ar:${FOCUS_AR}"><span class="lbl">오늘의 한 줄</span><input data-day="focus" placeholder="오늘 가장 중요한 한 가지는?" value="${esc((S.days[S.day] || {}).focus)}" maxlength="80"></div>
   <div class="quick"><input id="qa" placeholder="＋ 빠른 추가 — 키워드 적고 Enter → 첫 빈 블럭으로" maxlength="40" enterkeyhint="done"><div id="inbox"></div></div>`;
 }
@@ -934,7 +932,7 @@ function ritualHtml(){
   const r = ritualState();
   if (r.morningDue) return `<button class="ritual due am" data-act="wiz-am"><span>☀︎</span><b>아침 계획 3분</b><small>어제 남은 일 정리 → 6블럭 채우기 → ★코어 고르기</small><em>시작 ›</em></button>`;
   if (r.eveningDue) return `<button class="ritual due pm" data-act="wiz-pm"><span>☾</span><b>저녁 회고 3분</b><small>블럭마다 완료·미룸 체크 → 한 줄 회고 → 내일 준비</small><em>시작 ›</em></button>`;
-  return `<div class="rituals"><button class="chip${r.planned ? " on" : ""}" data-act="wiz-am">☀︎ 아침 계획${r.planned ? " ✓" : ""}</button><button class="chip${r.reviewed ? " on" : ""}" data-act="wiz-pm">☾ 저녁 회고${r.reviewed ? " ✓" : ""}</button><button class="chip" data-act="routines">↻ 반복 블럭</button><button class="chip" data-act="subjects">📚 과목·시험</button><button class="chip" data-act="quiz">✦ 퀴즈·오답노트</button></div>`;
+  return "";
 }
 function streak(){
   let n = 0, d = today();
@@ -1549,7 +1547,7 @@ function ddayHtml(){
     </button>`;
   }).join("")}</div>`;
 }
-function paintDday(){ const el = $("#dday"); if (el) el.innerHTML = ddayHtml(); }
+function paintDday(){ const el = $("#dday"); if (el) el.innerHTML = ddayHtml(); paintStrip(); }
 function subjWeekHtml(mon){
   const list = S.subjects.filter(x => x.active !== false), sun = addD(mon, 6);
   if (!list.length) return "";
@@ -1728,6 +1726,7 @@ function recallHtml(){
   </section>`;
 }
 function paintRecall(){
+  paintStrip();
   const el = $("#recall"); if (!el) return;
   if (el.contains(document.activeElement) && document.activeElement.matches("input,select")) return;
   const open = el.querySelector("details[open]");
@@ -1800,7 +1799,7 @@ function netDayHtml(){
     ${N.list.length ? `<details class="dlog"><summary>딴짓 기록 ${N.list.length}개</summary>${N.list.map(x => `<div><span class="num">${hhmm(x.s)}</span><b>${DIST[x.k] || x.k}</b><span>${x.e ? fmtSec(secOf(x)) : "진행 중"}</span><small>${esc(x.kw)}</small></div>`).join("")}</details>` : ""}
   </section>`;
 }
-function paintNet(){ const el = $("#netday"); if (!el) return; const open = el.querySelector("details[open]"); el.innerHTML = netDayHtml(); if (open) { const d = el.querySelector("details"); if (d) d.open = true; } }
+function paintNet(){ paintStrip(); const el = $("#netday"); if (!el) return; const open = el.querySelector("details[open]"); el.innerHTML = netDayHtml(); if (open) { const d = el.querySelector("details"); if (d) d.open = true; } }
 function netWeek(mon){
   let net = 0, seat = 0, dsec = 0, n = 0; const why = {};
   for (let i = 0; i < 7; i++) { const N = netDay(addD(mon, i)); net += N.net; seat += N.seat; dsec += N.dsec; n += N.n; for (const [k, v] of Object.entries(N.why)) { const w = why[k] || (why[k] = { n: 0, s: 0 }); w.n += v.n; w.s += v.s; } }
@@ -2546,7 +2545,7 @@ function clGo(k){
     const el = $("#blocks"); if (el) el.scrollIntoView({ behavior: "smooth", block: "start" });
     toast(k === "blk" ? "블럭을 누르면 과목을 고를 수 있어요" : "할 일이 적힌 블럭의 ▶를 눌러 타이머를 시작해요"); return;
   }
-  if (k === "recall") { const r = $("#recall"); if (r) { r.scrollIntoView({ behavior: "smooth", block: "center" }); const i = r.querySelector("input"); i && setTimeout(() => i.focus(), 400); } return; }
+  if (k === "recall") { const r = $("#recall") || tdToggle("recall", true); if (r) { r.scrollIntoView({ behavior: "smooth", block: "center" }); const i = r.querySelector("input"); i && setTimeout(() => i.focus(), 400); } return; }
   if (k === "book") location.hash = "#/books";
 }
 
@@ -2658,6 +2657,74 @@ async function importData(file){
   } catch (e) { toast("불러오다 멈췄어요: " + (e.message || e)); return; }
   toast("불러왔어요! 다시 여는 중…");
   setTimeout(() => location.reload(), 900);
+}
+
+// ---------- 오늘 화면: 요약 줄 + 필요할 때만 펼치는 카드 ----------
+// 블럭(오늘 할 일)이 화면 위쪽에 오도록, 복습·시험·순공·시작 안내는 한 줄 요약으로 접어 두고 눌러서 펼쳐요.
+// 펼침 상태는 기기에 기억해요. 처음엔 '시작 안내'와 '할 복습이 있을 때의 복습'만 펼쳐져 있어요.
+const TD = ["start", "recall", "dday", "net"];
+function tdOpen(k){
+  const o = LS.get("b6:tdopen", {});
+  if (k in o) return !!o[k];
+  if (k === "start") return true;
+  if (k === "recall") return recallDue().length > 0;
+  return false;
+}
+function recallDue(){ const td = today(); return S.day !== td ? [] : S.recalls.filter(r => !r.done && r.due <= td && !(r.history || []).some(h => h.d === td)); }
+function stripHtml(){
+  const td = today(), isT = S.day === td, pills = [];
+  const pill = (k, cls, html, title) => `<button class="tdp-p${cls ? " " + cls : ""}${tdOpen(k) ? " open" : ""}" data-tdo="${k}" title="${title || ""}">${html}<i>${tdOpen(k) ? "▴" : "▾"}</i></button>`;
+  // 시작 체크리스트
+  if (startClHtml()) { const it = clItems(), n = it.filter(x => x[4]).length; pills.push(pill("start", n < it.length ? "hot" : "", `🚀 <b>시작하기</b> ${n}/${it.length}`)); }
+  // 복습
+  if (isT) {
+    const due = recallDue().length, doneT = S.recalls.filter(r => (r.history || []).some(h => h.d === td)).length, wd = S.wrongs.filter(w => w.status !== "done" && w.due && w.due <= td).length;
+    pills.push(pill("recall", due ? "hot" : "", due ? `🔁 <b>복습 ${due}개</b>${wd ? ` · 오답 ${wd}` : ""}` : doneT ? `🔁 복습 끝 ✓${wd ? ` · 오답 ${wd}` : ""}` : `🔁 복습${wd ? ` · 오답 ${wd}` : ""}`));
+  } else {
+    const plan = S.recalls.filter(r => !r.done && r.due === S.day).length;
+    if (plan) pills.push(pill("recall", "", `🔁 복습 예정 ${plan}`));
+  }
+  // 시험
+  if (isT) {
+    const ex = S.subjects.filter(x => x.active !== false && x.exam_date && dayDiff(td, x.exam_date) >= -1).sort((a, b) => a.exam_date < b.exam_date ? -1 : 1);
+    if (ex.length) {
+      const x = ex[0], D = ddayInfo(x), risk = D.st && (D.st[0] === "risk" || D.st[0] === "tight");
+      pills.push(pill("dday", risk ? "warn" : "", `<b style="color:${esc(x.color)}">${ddTxt(D.left)}</b> ${esc(x.exam_name || x.name)}${D.remain ? ` · 오늘 ${D.todayU}/${D.need}${esc(x.unit_label || "쪽")}` : ""}${ex.length > 1 ? ` <small>+${ex.length - 1}</small>` : ""}`, D.st ? D.st[1] : ""));
+    } else if (!S.subjects.length) pills.push(`<button class="tdp-p ghost" data-act="subjects">📚 시험 등록</button>`);
+  }
+  // 순공
+  const N = netDay(S.day);
+  if (N.gross) pills.push(pill("net", "", `⏱ 순공 <b>${fmtH(N.net / 60) || "0m"}</b>${N.seat ? ` · ${Math.round(N.net / N.seat * 100)}%` : ""}${(() => { const F = focRange(S.day, S.day); return F.n ? ` · ${focEmoji(F.avg)}` : ""; })()}`));
+  // 도구
+  const r = ritualState();
+  const tools = [
+    isT ? `<button class="chip${r.planned ? " on" : ""}" data-act="wiz-am">☀︎ 계획${r.planned ? " ✓" : ""}</button>` : "",
+    isT ? `<button class="chip${r.reviewed ? " on" : ""}" data-act="wiz-pm">☾ 회고${r.reviewed ? " ✓" : ""}</button>` : "",
+    `<button class="chip" data-act="quiz">✦ 퀴즈</button>`,
+    `<button class="chip" data-act="subjects">📚 과목</button>`,
+    `<button class="chip" data-act="routines">↻ 반복</button>`,
+  ].join("");
+  return `<div class="tds">${pills.join("")}<span class="tds-sep"></span>${tools}</div>`;
+}
+function panelsHtml(){
+  return TD.filter(tdOpen).map(k => k === "start" ? `<div id="startcl">${startClHtml()}</div>`
+    : k === "recall" ? `<div id="recall">${recallHtml()}</div>`
+    : k === "dday" ? `<div id="dday">${ddayHtml()}</div>`
+    : `<div id="netday">${netDayHtml()}</div>`).join("");
+}
+function paintStrip(){
+  const el = $("#strip"); if (!el) return;
+  if (el.contains(document.activeElement)) return;
+  el.innerHTML = stripHtml();
+}
+function tdToggle(k, force){
+  const o = LS.get("b6:tdopen", {}), on = force != null ? force : !tdOpen(k);
+  o[k] = on; LS.set("b6:tdopen", o);
+  const p = $("#tdp"); if (p) p.innerHTML = panelsHtml();
+  paintStrip();
+  const id = { start: "startcl", recall: "recall", dday: "dday", net: "netday" }[k], el = on && document.getElementById(id);
+  if (el) { el.classList.add("tdp-in"); const r = el.getBoundingClientRect(); if (r.bottom > innerHeight - 40) el.scrollIntoView({ behavior: "smooth", block: "nearest" }); }
+  return el;
 }
 
 // ---------- 이벤트 ----------
@@ -2788,6 +2855,7 @@ document.addEventListener("click", e => {
   if (A.onbp) { onbRead(); S.onb.plen = A.onbp; openOnb(); return; }
   if (A.onbdel) { onbRead(); S.onb.sj.splice(Number(A.onbdel), 1); openOnb(); return; }
   if (A.cl) { clGo(A.cl); return; }
+  if (A.tdo) { tdToggle(A.tdo); return; }
   if (A.qzn2) { S.qzN = Number(A.qzn2); $$("[data-qzn2]").forEach(x => x.classList.toggle("on", x.dataset.qzn2 === A.qzn2)); return; }
   if (A.pdfq) { closeModal(); pdfQuiz(Number(A.pdfq)); return; }
   if (A.rdtab) { S.rdTab = A.rdtab; paintSide(); if (A.rdtab === "find") { const q = $("#rd-q"); q && q.focus(); } return; }

@@ -988,3 +988,33 @@ body[data-layout="phone"] .mc-dots i { width: 1.3cqw; height: 1.3cqw; }
 .stk-cal i { aspect-ratio: 1; border-radius: 3px; background: var(--line); }
 .stk-cal i.on { background: color-mix(in srgb, #ff8a1f calc(35% + var(--h) * 65%), var(--card)); }
 .stk-cal i.f { background: transparent; }
+
+/* 오늘 화면: 요약 줄 */
+.tds { display: flex; gap: 6px; align-items: center; overflow-x: auto; scrollbar-width: none; padding: 2px 1px 4px; -webkit-overflow-scrolling: touch; }
+.tds::-webkit-scrollbar { display: none; }
+.tds .chip { flex: none; }
+.tds-sep { flex: none; width: 1px; height: 22px; background: var(--line2); margin: 0 4px; }
+.tdp-p { flex: none; display: inline-flex; align-items: center; gap: 5px; padding: 8px 12px; border-radius: 12px; border: 1px solid var(--line); background: var(--card); font-size: 13px; color: var(--sub); white-space: nowrap; box-shadow: var(--shadow); }
+.tdp-p b { color: var(--text); font-weight: 800; }
+.tdp-p small { color: var(--mute); }
+.tdp-p i { font-style: normal; font-size: 10px; color: var(--mute); margin-left: 2px; }
+.tdp-p.hot { border-color: color-mix(in srgb, var(--acc) 55%, var(--line)); background: color-mix(in srgb, var(--acc) 9%, var(--card)); color: var(--text); }
+.tdp-p.warn { border-color: color-mix(in srgb, #e0645c 45%, var(--line)); }
+.tdp-p.open { background: var(--card2); box-shadow: none; }
+.tdp-p.ghost { border-style: dashed; box-shadow: none; }
+#tdp { display: grid; gap: 10px; }
+#tdp:empty { display: none; }
+#tdp > div > .card, #tdp > div > .dd { margin: 0; }
+.tdp-in { animation: tdpIn .2s ease; }
+@keyframes tdpIn { from { opacity: 0; transform: translateY(-4px); } to { opacity: 1; transform: none; } }
+#ritual:empty { display: none; }
+.tdp-p.open { border-color: color-mix(in srgb, var(--text) 55%, var(--line)); }
+.tdp-p i { font-size: 11px; color: var(--sub); }
+.col-day { grid-template-columns: minmax(0, 1fr); } #strip { min-width: 0; }
+body[data-layout="phone"] .dh-date small, body[data-layout="phone"] .dh-date h1 { white-space: nowrap; }
+body[data-layout="phone"] .dh-date h1 { font-size: 22px; }
+body[data-layout="phone"] .dh-date .ib { width: 26px; }
+body[data-layout="phone"] .stk { padding: 5px 8px; }
+body[data-layout="phone"] .stk small { display: none; }
+body[data-layout="phone"] .dayhead .btn.ai { padding-inline: 10px; }
+body[data-layout="phone"] .ritual small { display: none; } body[data-layout="phone"] .ritual { padding: 10px 14px; } body[data-layout="phone"] .ritual span { font-size: 20px; }
