@@ -1,5 +1,5 @@
 // Inkday — 하루 6블럭 하이브리드 플래너 (아이폰·아이패드·맥 실시간 동기화)
-import { Ink, attach, setShield, initShield, BRUSHES, TOKEN_HEX, colorCss, strokeSvg } from "./ink.js?v=9";
+import { Ink, attach, setShield, initShield, BRUSHES, TOKEN_HEX, colorCss, strokeSvg } from "./ink.js?v=11";
 
 const CFG = window.MONEYBOOK_CONFIG || {};
 const sb = CFG.supabaseUrl && window.supabase ? window.supabase.createClient(CFG.supabaseUrl, CFG.supabaseAnonKey, { auth: { persistSession: true, autoRefreshToken: true } }) : null;
@@ -438,6 +438,7 @@ function inkbarHtml(){
     <button class="ib tool${k === "pen" ? " on" : ""}" data-ink="pen" title="펜 · 한 번 더 누르면 종류·색·굵기"><span>${BRUSHES[P.pen.b].icon}</span><i class="tdot" style="background:${colorCss(P.pen.c)}"></i></button>
     <button class="ib tool${k === "hl" ? " on" : ""}" data-ink="hl" title="형광펜 · 한 번 더 누르면 색·굵기"><span class="hlic" style="background:${colorCss(P.hl.c)}"></span></button>
     <button class="ib${k === "eraser" ? " on" : ""}" data-ink="eraser" title="지우개">⌫</button>
+    <button class="ib lasso-b${k === "lasso" ? " on" : ""}" data-ink="lasso" title="올가미 선택 · 감싸서 옮기기·크기·색·복사·삭제"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-dasharray="3 2.6"><path d="M12 4c5 0 8.5 2.3 8.5 5.5S17 15 12 15 3.5 12.7 3.5 9.5 7 4 12 4z"/><path d="M7.5 14.2c-1.6 1-2 2.8-.6 3.9 1.2.9 3 .4 3.6-1" stroke-dasharray="0"/></svg></button>
     <span class="sep"></span>
     ${P[ck].recent.slice(0, 3).map(c => `<button class="dot${ck === "hl" ? " hl" : ""}${c === cur && k !== "eraser" ? " on" : ""}" data-pc="${esc(c)}" style="background:${colorCss(c)}" title="최근 색"></button>`).join("")}
     <button class="ib more${S.pp ? " on" : ""}" data-act="penpanel" title="펜 종류 · 색 · 굵기">⋯</button>
@@ -579,7 +580,11 @@ function noteHtml(){
   const d = S.days[S.day] || {}, L = layout();
   const collapsible = L !== "pad";
   return `<section class="card notecard${collapsible && !S.noteOpen ? " shut" : ""}"><h3>자유 노트 · 아이디어 ${collapsible ? `<button class="chip" data-act="note">${S.noteOpen ? "접기" : "펼치기"}</button>` : ""}</h3>
-    ${!collapsible || S.noteOpen ? `<div class="sheet paper-lines" data-ink="note" style="--ar:${NOTE_AR}"><textarea data-day="note_text" placeholder="자유롭게 쓰거나, 애플펜슬로 그려 보세요">${esc(d.note_text)}</textarea></div>` : ""}</section>`;
+    ${!collapsible || S.noteOpen ? `<div class="sheet paper-lines" data-ink="note" style="--ar:${NOTE_AR}"><textarea data-day="note_text" placeholder="자유롭게 쓰거나, 애플펜슬로 그려 보세요">${esc(d.note_text)}</textarea></div><div class="note-pages" id="note-pages"></div>` : ""}</section>`;
+}
+function notePages({ pages, removable }){
+  const el = $("#note-pages"); if (!el) return;
+  el.innerHTML = `<span class="note">${pages}페이지${pages > 1 ? " · 아래로 이어져요" : ""}</span><span>${removable ? `<button class="chip" data-act="rmpage">빈 페이지 빼기</button> ` : ""}<button class="chip" data-act="addpage">+ 페이지 추가</button></span>`;
 }
 function calHtml(){
   const d = pd(S.day), y = d.getFullYear(), m = d.getMonth(), first = new Date(y, m, 1), start = (first.getDay() + 6) % 7, n = new Date(y, m + 1, 0).getDate();
@@ -916,6 +921,7 @@ function loginHtml(){
 // ---------- 그리기 ----------
 function paint(){
   const app = $("#app");
+  if (Ink.selApi) Ink.selApi.clearSel();
   document.body.dataset.layout = layout();
   if (!S.ready) { app.innerHTML = `<div class="boot"><span class="mark big">${MARK}</span></div>`; return; }
   if (!S.user && !S.local) { app.innerHTML = loginHtml(); return; }
@@ -970,7 +976,7 @@ function mountInk(root = document){
       attach(el, { key: b ? "b:" + b.id : `b:${day}:${i}`, doc: b && b.ink, ar: BLOCK_AR, onChange: doc => { const row = ensureBlock(day, i); row.ink = doc; queue("planner_blocks", row); } });
     } else {
       const d = S.days[day] || {}, f = kind === "day" ? "ink" : "note_ink";
-      attach(el, { key: `${kind}:${day}`, doc: d[f], ar: kind === "day" ? FOCUS_AR : NOTE_AR, onChange: doc => { const row = ensureDay(day); row[f] = doc; queue("planner_days", row); } });
+      attach(el, { key: `${kind}:${day}`, doc: d[f], ar: kind === "day" ? FOCUS_AR : NOTE_AR, multi: kind === "note", onPages: kind === "note" ? notePages : null, onChange: doc => { const row = ensureDay(day); row[f] = doc; queue("planner_days", row); } });
     }
   });
 }
@@ -1206,7 +1212,7 @@ document.addEventListener("click", e => {
   if (A.goweek) { location.hash = `#/week?d=${A.goweek}`; return; }
   if (A.ink) {
     const k = A.ink;
-    if (k === "eraser") { Ink.setTool({ kind: k }); closePP(); return; }
+    if (k === "eraser" || k === "lasso") { Ink.setTool({ kind: k }); closePP(); if (k === "lasso" && !Ink.mode && !S.lassoTip) { S.lassoTip = 1; toast("펜슬로 감싸서 고르세요 · 손가락은 ✍︎ 필기 모드를 켜면 돼요"); } return; }
     if (Ink.tool.kind === k) { S.pp === k ? closePP() : openPP(k); return; }
     Ink.setTool({ kind: k }); if (S.pp) openPP(k); return;
   }
@@ -1241,6 +1247,8 @@ document.addEventListener("click", e => {
     case "shield": setShield(!Ink.shield); openModal(settingsHtml()); break;
     case "penpanel": { const k = Ink.tool.kind === "hl" ? "hl" : "pen"; if (S.pp) closePP(); else { if (Ink.tool.kind === "eraser") Ink.setTool({ kind: "pen" }); openPP(k); } break; }
     case "pp-x": closePP(); break;
+    case "addpage": { const s = $('.sheet[data-ink="note"]'); if (s && s._ink) { s._ink.addPage(); toast(`${s._ink.pages()}페이지를 열었어요`); } break; }
+    case "rmpage": { const s = $('.sheet[data-ink="note"]'); if (s && s._ink) s._ink.removePage(); break; }
     case "inkhide": Ink.setHidden(!Ink.hidden); break;
     case "inkpanel": S.inkPanel = !S.inkPanel; if (S.inkPanel && !Ink.mode) Ink.setMode(true); else if (!S.inkPanel) Ink.setMode(false); paint(); break;
     case "undo": Ink.undo(); break;
