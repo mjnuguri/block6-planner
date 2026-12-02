@@ -10,6 +10,7 @@ const rid = () => Math.random().toString(36).slice(2, 10);
 const r4 = n => Math.round(n * 10000) / 10000;
 
 export const Ink = {
+  shield: false,        // 아이패드 Scribble 막기
   tool: { kind: "pen", color: "k" },   // kind: pen | hl | eraser · color: 색 토큰 (k 검정, b 파랑, r 빨강, y 노랑, m 민트, p 핑크)
   mode: false,          // 마우스·손가락으로도 필기
   hidden: false,
@@ -27,6 +28,22 @@ export const Ink = {
   undo() { this.last && this.last.undo(); },
   redo() { this.last && this.last.redo(); },
 };
+
+// 아이패드 손글씨 입력(Scribble) 막기
+// 펜슬로 입력칸 위에 쓰면 iPadOS가 가로채서 글자로 바꿔요(다크 모드에선 흰 잉크로 보임).
+// 필기면 안의 입력칸을 터치 대상에서 빼면(pointer-events:none) Scribble이 입력칸을 찾지 못해요.
+// 손가락·마우스로 탭하면 그 자리의 입력칸에 직접 포커스를 넘겨 줘요.
+const iPadLike = () => navigator.maxTouchPoints > 1 && /iPad|Macintosh/.test(navigator.userAgent);
+export function setShield(on){
+  Ink.shield = on; document.body.classList.toggle("pen-shield", on);
+  try { localStorage.setItem("b6:shield", on ? "1" : "0"); } catch (e) {}
+}
+export function initShield(){
+  let v = null; try { v = localStorage.getItem("b6:shield"); } catch (e) {}
+  setShield(v === "1" || (v == null && iPadLike()));
+  // 처음 보는 기기라도 펜슬이 한 번 닿으면 켜요 (사용자가 직접 끈 경우는 그대로)
+  addEventListener("pointerdown", e => { if (e.pointerType === "pen" && !Ink.shield && v !== "0") setShield(true); }, { capture: true, passive: true });
+}
 
 export function emptyDoc(ar) { return { v: 1, ar, strokes: [] }; }
 
@@ -149,6 +166,16 @@ export function attach(el, { key, doc, ar, onChange }) {
   };
 
   el.addEventListener("pointerdown", down, { capture: true });
+  // 보호 중: 손가락·마우스 탭 → 그 자리 입력칸에 포커스 (펜슬 탭·필기 모드는 제외)
+  el.addEventListener("click", e => {
+    if (!Ink.shield || Ink.mode || Date.now() - Ink.penAt < 700) return;
+    if (e.target.matches && e.target.matches("input,textarea,button,select,a")) return;
+    const f = [...el.querySelectorAll("input,textarea")].find(x => { const r = x.getBoundingClientRect(); return e.clientX >= r.left && e.clientX <= r.right && e.clientY >= r.top - 4 && e.clientY <= r.bottom + 4; })
+      || [...el.querySelectorAll("input,textarea")].map(x => { const r = x.getBoundingClientRect(); return [Math.max(0, r.top - e.clientY, e.clientY - r.bottom), x]; }).sort((p, q) => p[0] - q[0]).map(p => p[1])[0];
+    if (!f) return;
+    f.focus({ preventScroll: true });
+    try { const n = f.value.length; f.setSelectionRange(n, n); } catch (_) {}
+  });
   el.addEventListener("pointermove", move);
   el.addEventListener("pointerup", up);
   el.addEventListener("pointercancel", up);

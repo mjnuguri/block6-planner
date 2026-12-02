@@ -1,5 +1,5 @@
 // Inkday — 하루 6블럭 하이브리드 플래너 (아이폰·아이패드·맥 실시간 동기화)
-import { Ink, attach } from "./ink.js?v=4";
+import { Ink, attach, setShield, initShield } from "./ink.js?v=6";
 
 const CFG = window.MONEYBOOK_CONFIG || {};
 const sb = CFG.supabaseUrl && window.supabase ? window.supabase.createClient(CFG.supabaseUrl, CFG.supabaseAnonKey, { auth: { persistSession: true, autoRefreshToken: true } }) : null;
@@ -644,6 +644,7 @@ function settingsHtml(){
     <div class="row"><span>반복 블럭 · 요일별 틀</span><button class="chip" data-act="routines">관리하기</button></div>
     <div class="row"><span>블럭 타이머</span><span><button class="chip${LS.get("b6:tmode", "free") !== "pomo" ? " on" : ""}" data-tmode="free">자유</button> <button class="chip${LS.get("b6:tmode", "free") === "pomo" ? " on" : ""}" data-tmode="pomo">🍅 뽀모도로 25·5</button></span></div>
     <div class="row"><span>마우스·손가락 필기</span><button class="chip${Ink.mode ? " on" : ""}" data-act="inkmode">${Ink.mode ? "켜짐" : "꺼짐"}</button></div>
+    <div class="row"><span>펜슬 글씨를 글자로 바꾸지 않기<br><small class="note">아이패드 손글씨 입력(Scribble)이 필기를 가로채지 않게 해요</small></span><button class="chip${Ink.shield ? " on" : ""}" data-act="shield">${Ink.shield ? "켜짐" : "꺼짐"}</button></div>
     <p class="note">애플펜슬은 언제나 바로 써져요. 손바닥이 닿는 건 무시하고, 손가락으로는 화면을 넘길 수 있어요.</p>
     <div class="row"><span></span><span>${S.local ? `<button class="btn" data-act="logout">로그인하기</button>` : `<button class="btn" data-act="logout">로그아웃</button>`} <button class="btn primary" data-act="close">닫기</button></span></div>`;
 }
@@ -1162,6 +1163,7 @@ document.addEventListener("click", e => {
   switch (A.act) {
     case "theme": setTheme(document.documentElement.dataset.theme === "dark" ? "paper" : "dark"); paint(); break;
     case "inkmode": Ink.setMode(!Ink.mode); if (S.modal === "settings") openModal(settingsHtml()); break;
+    case "shield": setShield(!Ink.shield); openModal(settingsHtml()); break;
     case "inkhide": Ink.setHidden(!Ink.hidden); break;
     case "inkpanel": S.inkPanel = !S.inkPanel; if (S.inkPanel && !Ink.mode) Ink.setMode(true); else if (!S.inkPanel) Ink.setMode(false); paint(); break;
     case "undo": Ink.undo(); break;
@@ -1250,6 +1252,7 @@ async function start(){
   route();
 }
 (async () => {
+  initShield();
   if ("ontouchstart" in window && innerWidth < 760) Ink.setMode(false);
   if (!sb || LS.get("b6:mode", "") === "local") { S.local = true; start(); return; }
   const { data } = await sb.auth.getSession();

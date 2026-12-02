@@ -93,6 +93,9 @@ h4 { font-size: 13px; color: var(--sub); margin: 14px 0 6px; }
 body.ink-hidden .ink-layer { display: none; }
 body.inking .ink-surface { touch-action: none; cursor: crosshair; }
 body.inking .ink-surface :is(input, textarea) { pointer-events: none; }
+body.pen-shield .ink-surface :is(input, textarea):not(:focus) { pointer-events: none; }
+body.pen-shield .ink-surface { cursor: text; }
+body.pen-shield.inking .ink-surface { cursor: crosshair; }
 
 /* 필기가 있는 칸은 글자 크기를 폭에 정확히 비례(최소·최대 없음) → 아이폰에서도 손글씨와 글자 위치가 같아요 */
 .sheet.has-ink .kw { font-size: 4.6cqw; }
