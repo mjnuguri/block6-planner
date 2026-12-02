@@ -629,3 +629,51 @@ body[data-layout="pad"] .mo-cols aside { grid-template-columns: 1fr 1fr; }
 body[data-layout="phone"] .mc-k, body[data-layout="phone"] .mc-t { font-size: 1.9cqw; }
 body[data-layout="phone"] .mc-d { font-size: 2.6cqw; }
 body[data-layout="phone"] .mc-dots i { width: 1.3cqw; height: 1.3cqw; }
+
+/* ---------- 과목 · 시험 D-day ---------- */
+.blk.has-sj { border-left: 4px solid var(--sc); padding-left: 8px; }
+.bl-tags { position: absolute; right: 2.6cqw; top: 2.2cqw; display: flex; flex-direction: column; align-items: flex-end; gap: .8cqw; max-width: 42%; z-index: 2; }
+.bl-tags .gl { position: static; max-width: 100%; }
+.gl.sj { background: color-mix(in srgb, var(--g) 16%, var(--card)); }
+.bf-r select[data-f="subject_id"] { max-width: 9em; }
+.units { grid-column: 1 / -1; display: flex; align-items: center; gap: 6px; font-size: 13px; font-weight: 600; color: var(--sub); }
+.units input { width: 4.5em; text-align: right; padding: 3px 6px; border-radius: 8px; background: var(--card2); font-weight: 800; color: var(--text); }
+.units .note { margin-left: auto; font-weight: 500; }
+#dday:empty { display: none; }
+.dd { display: grid; gap: 6px; }
+.dd-c { display: grid; grid-template-columns: auto 1fr auto; align-items: center; gap: 12px; width: 100%; text-align: left; padding: 10px 14px; border-radius: 14px; border: 1px solid var(--line); border-left: 5px solid var(--g); background: var(--card); box-shadow: var(--shadow); }
+.dd-n { font-size: 20px; font-weight: 900; color: var(--g); font-variant-numeric: tabular-nums; min-width: 3.2em; }
+.dd-b { display: grid; gap: 4px; min-width: 0; }
+.dd-b > b { font-size: 14.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dd-b small { color: var(--sub); font-size: 12.5px; }
+.dd-b small b { color: var(--text); }
+.dd-bar { height: 6px; border-radius: 3px; background: var(--card2); overflow: hidden; }
+.dd-bar i { display: block; height: 100%; background: var(--g); border-radius: 3px; }
+.dd-st { font-style: normal; font-size: 12px; font-weight: 800; padding: 3px 9px; border-radius: 99px; background: var(--card2); color: var(--sub); white-space: nowrap; }
+.st-ok .dd-st, b.st-ok, b.st-done { color: #2f8a5f; } .st-ok .dd-st, .st-done .dd-st { background: color-mix(in srgb, #2fa77a 16%, var(--card)); color: #2f8a5f; }
+.st-fit .dd-st { background: color-mix(in srgb, #5b7cfa 16%, var(--card)); color: #4561d8; } b.st-fit { color: #4561d8; }
+.st-tight .dd-st { background: color-mix(in srgb, #d99a1e 18%, var(--card)); color: #a8720a; } b.st-tight { color: #a8720a; }
+.st-risk .dd-st { background: color-mix(in srgb, #e0645c 18%, var(--card)); color: #c2433b; } b.st-risk { color: #c2433b; }
+[data-theme="dark"] .dd-st { filter: brightness(1.35); }
+.dd-empty { width: 100%; text-align: left; padding: 10px 14px; border-radius: 14px; border: 1px dashed var(--line2); color: var(--sub); font-size: 13px; font-weight: 600; }
+.sj-list { display: grid; gap: 10px; max-height: 60vh; overflow: auto; }
+.sj { display: grid; gap: 8px; padding: 10px 12px; border-radius: 14px; background: var(--card2); border-left: 5px solid var(--g); }
+.sj.off { opacity: .55; }
+.sj-top { display: flex; gap: 8px; align-items: center; }
+.sj-top input[type="color"] { width: 28px; height: 28px; padding: 0; border: 0; border-radius: 50%; overflow: hidden; background: none; flex: none; }
+.sj-top input[type="color"]::-webkit-color-swatch-wrapper { padding: 0; } .sj-top input[type="color"]::-webkit-color-swatch { border: 0; border-radius: 50%; }
+.sj-name { flex: 1; min-width: 0; font-weight: 800; font-size: 15px; }
+.sj-g { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 6px 12px; }
+.sj-g label { display: flex; align-items: center; gap: 6px; font-size: 12.5px; color: var(--sub); }
+.sj-g label > span { width: 4em; flex: none; font-weight: 700; }
+.sj-g input { flex: 1; min-width: 0; padding: 5px 8px; border-radius: 8px; background: var(--card); color: var(--text); font-size: 13.5px; }
+.sj-g input.u { flex: 0 0 3.5em; }
+.sj-g em { font-style: normal; white-space: nowrap; }
+.sj-sum { font-size: 12.5px; color: var(--sub); line-height: 1.5; margin: 0; }
+.mk-r[style*="--g"] .mk-b i { background: var(--g); }
+.sjdot { display: inline-block; width: .6em; height: .6em; border-radius: 50%; background: var(--g); margin-right: 5px; vertical-align: .05em; }
+@media (max-width: 560px) {
+  .dd-c { grid-template-columns: auto 1fr; gap: 4px 12px; }
+  .dd-n { grid-row: span 2; font-size: 18px; min-width: 2.8em; }
+  .dd-st { grid-column: 2; justify-self: start; }
+}

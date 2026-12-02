@@ -263,3 +263,38 @@ begin
   end if;
   return t;
 end $$;
+
+-- ---------- 과목 · 시험 D-day ----------
+-- 과목마다 주간 목표 시간, 시험 날짜, 시험 범위(총량·단위)와 지금까지 한 양을 둬요.
+create table if not exists public.planner_subjects (
+  id              uuid primary key default gen_random_uuid(),
+  user_id         uuid not null default auth.uid() references auth.users(id) on delete cascade,
+  name            text not null default '',
+  color           text not null default '#5b7cfa',
+  weekly_goal_min int  not null default 0,
+  exam_name       text not null default '',
+  exam_date       date,
+  total_units     int  not null default 0,
+  unit_label      text not null default '쪽',
+  done_units      int  not null default 0,
+  review_days     int  not null default 3,      -- 시험 전 복습으로 비워 둘 날
+  active          boolean not null default true,
+  sort            int  not null default 0,
+  created_at      timestamptz not null default now(),
+  updated_at      timestamptz not null default now()
+);
+drop trigger if exists trg_planner_subjects_touch on public.planner_subjects;
+create trigger trg_planner_subjects_touch before update on public.planner_subjects for each row execute function public.touch_updated_at();
+alter table public.planner_blocks add column if not exists subject_id uuid references public.planner_subjects(id) on delete set null;
+alter table public.planner_blocks add column if not exists units int not null default 0;   -- 이 블럭에서 나간 진도
+
+do $$
+begin
+  alter table public.planner_subjects enable row level security;
+  drop policy if exists "own rows" on public.planner_subjects;
+  create policy "own rows" on public.planner_subjects for all to authenticated using (auth.uid() = user_id) with check (auth.uid() = user_id);
+  grant select, insert, update, delete on public.planner_subjects to authenticated;
+  if not exists (select 1 from pg_publication_tables where pubname = 'supabase_realtime' and schemaname = 'public' and tablename = 'planner_subjects') then
+    alter publication supabase_realtime add table public.planner_subjects;
+  end if;
+end $$;

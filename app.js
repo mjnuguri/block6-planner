@@ -37,6 +37,7 @@ const S = {
   days: {},            // day → row
   goals: [],
   routines: [],
+  subjects: [],        // 과목 · 시험
   months: new Set(),   // 불러온 달 'YYYY-MM'
   goalYear: new Date().getMonth() >= 10 ? new Date().getFullYear() + 1 : new Date().getFullYear(),
   goalMonth: null,
@@ -61,7 +62,7 @@ function setTheme(t){ document.documentElement.dataset.theme = t; LS.set("b6:the
 setTheme(LS.get("b6:theme", matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "paper"));
 
 // ---------- 데이터 ----------
-function blankBlock(day, slot){ return { id: uuid(), user_id: S.user ? S.user.id : null, day, slot, keyword: "", detail: "", time_hint: "", tag: "normal", status: "todo", goal_id: null, check_note: "", act_note: "", ink: {}, moved_to: null, routine_id: null, sessions: [] }; }
+function blankBlock(day, slot){ return { id: uuid(), user_id: S.user ? S.user.id : null, day, slot, keyword: "", detail: "", time_hint: "", tag: "normal", status: "todo", goal_id: null, check_note: "", act_note: "", ink: {}, moved_to: null, routine_id: null, sessions: [], subject_id: null, units: 0 }; }
 function blankDay(day){ return { user_id: S.user ? S.user.id : null, day, focus: "", inbox: [], note_text: "", note_ink: {}, ink: {}, month_ink: {}, review: "", mood: null, planned_at: null, reviewed_at: null, seeded: [] }; }
 const dayBlocks = d => S.blocks[d] || (S.blocks[d] = [null, null, null, null, null, null]);
 const ensureBlock = (d, i) => { const a = dayBlocks(d); return a[i] || (a[i] = blankBlock(d, i)); };
@@ -76,6 +77,7 @@ function ingest(table, row){
   } else if (table === "planner_days") S.days[row.day] = row;
   else if (table === "planner_goals") { const i = S.goals.findIndex(g => g.id === row.id); if (i >= 0) S.goals[i] = row; else S.goals.push(row); }
   else if (table === "planner_routines") { const i = S.routines.findIndex(g => g.id === row.id); if (i >= 0) S.routines[i] = row; else S.routines.push(row); }
+  else if (table === "planner_subjects") { const i = S.subjects.findIndex(g => g.id === row.id); if (i >= 0) S.subjects[i] = row; else S.subjects.push(row); }
 }
 
 // ---------- 동기화 모델 ----------
@@ -83,12 +85,13 @@ function ingest(table, row){
 // 필기는 '추가한 획 / 지운 획 id'만 보내 서버에서 합쳐요(planner_block_ink / planner_day_ink).
 // 다른 기기 변경이 오면 3-way 병합: 내가 안 바꾼 칸은 서버 값, 내가 바꾼 칸은 내 값, 필기는 획 단위로 합침.
 const DATA_F = {
-  planner_blocks: ["slot", "keyword", "detail", "time_hint", "tag", "status", "goal_id", "check_note", "act_note", "moved_to", "routine_id", "sessions"],
+  planner_blocks: ["slot", "keyword", "detail", "time_hint", "tag", "status", "goal_id", "check_note", "act_note", "moved_to", "routine_id", "sessions", "subject_id", "units"],
   planner_days: ["focus", "inbox", "note_text", "review", "mood", "planned_at", "reviewed_at", "seeded"],
   planner_goals: ["level", "period", "parent_id", "title", "color", "target", "done", "sort"],
   planner_routines: ["keyword", "detail", "tag", "slot", "dows", "time_hint", "active", "sort"],
+  planner_subjects: ["name", "color", "weekly_goal_min", "exam_name", "exam_date", "total_units", "unit_label", "done_units", "review_days", "active", "sort"],
 };
-const INK_F = { planner_blocks: ["ink"], planner_days: ["ink", "note_ink", "month_ink"], planner_goals: [], planner_routines: [] };
+const INK_F = { planner_blocks: ["ink"], planner_days: ["ink", "note_ink", "month_ink"], planner_goals: [], planner_routines: [], planner_subjects: [] };
 const BASE = {};
 const kOf = (table, row) => `${table}|${table === "planner_days" ? row.day : row.id}`;
 const clone = o => o === undefined ? undefined : JSON.parse(JSON.stringify(o));
@@ -121,6 +124,7 @@ function localOf(table, k, fallback){
   if (table === "planner_days") return S.days[id] || fallback;
   if (table === "planner_goals") return S.goals.find(g => g.id === id) || fallback;
   if (table === "planner_routines") return S.routines.find(g => g.id === id) || fallback;
+  if (table === "planner_subjects") return S.subjects.find(g => g.id === id) || fallback;
   for (const a of Object.values(S.blocks)) for (const b of a) if (b && b.id === id) return b;
   return fallback;
 }
@@ -140,7 +144,7 @@ function ingestServer(table, r){
 
 // 이 기기에서만 쓰는 모드 (로그인 없이)
 const LOCAL = {
-  db: () => { const d = LS.get("b6:local", { blocks: {}, days: {}, goals: {} }); d.routines = d.routines || {}; return d; },
+  db: () => { const d = LS.get("b6:local", { blocks: {}, days: {}, goals: {} }); d.routines = d.routines || {}; d.subjects = d.subjects || {}; return d; },
   save(table, row){ const db = this.db(); const k = table.replace("planner_", ""); db[k][table === "planner_days" ? row.day : row.id] = row; LS.set("b6:local", db); },
   del(table, id){ const db = this.db(); delete db[table.replace("planner_", "")][id]; LS.set("b6:local", db); },
 };
@@ -168,7 +172,7 @@ async function loadMonth(ym){
 }
 async function loadAround(day){
   const mon = monday(day), sun = addD(mon, 6);
-  const need = new Set([day.slice(0, 7), mon.slice(0, 7), sun.slice(0, 7), addD(day, 1).slice(0, 7), addD(day, -1).slice(0, 7)]);
+  const need = new Set([day.slice(0, 7), mon.slice(0, 7), sun.slice(0, 7), addD(day, 1).slice(0, 7), addD(day, -1).slice(0, 7), addD(today(), -7).slice(0, 7)]);
   await Promise.all([...need].map(loadMonth));
 }
 async function loadGoals(){
@@ -201,7 +205,7 @@ async function flush(){
   flushing = true;
   let failed = false;
   // 목표 → 하루 → 블럭 순서 (블럭이 목표를 가리키니까)
-  const order = { planner_goals: 0, planner_routines: 0, planner_days: 1, planner_blocks: 2 };
+  const order = { planner_goals: 0, planner_routines: 0, planner_subjects: 0, planner_days: 1, planner_blocks: 2 };
   keys.sort((a, b) => order[OB[a].table] - order[OB[b].table]);
   for (const k of keys) {
     const e = OB[k]; if (!e) continue;
@@ -282,22 +286,23 @@ let channel = null;
 function subscribe(){
   if (S.local || !sb || channel) return;
   channel = sb.channel("planner-" + S.user.id);
-  ["planner_blocks", "planner_days", "planner_goals", "planner_routines"].forEach(table => channel.on("postgres_changes", { event: "*", schema: "public", table, filter: `user_id=eq.${S.user.id}` }, p => onRemote(table, p)));
+  ["planner_blocks", "planner_days", "planner_goals", "planner_routines", "planner_subjects"].forEach(table => channel.on("postgres_changes", { event: "*", schema: "public", table, filter: `user_id=eq.${S.user.id}` }, p => onRemote(table, p)));
   channel.subscribe(st => { if (st === "SUBSCRIBED" && S.ready) refreshAll(); });   // 다시 연결되면 놓친 것 채우기
 }
 function onRemote(table, p){
-  if (p.eventType === "DELETE") { if (table === "planner_goals" && p.old && p.old.id) { S.goals = S.goals.filter(g => g.id !== p.old.id); paintSoft(); } if (table === "planner_routines" && p.old && p.old.id) { S.routines = S.routines.filter(g => g.id !== p.old.id); if (S.modal === "routines") openModal(routinesHtml()); } return; }
+  if (p.eventType === "DELETE") { if (table === "planner_goals" && p.old && p.old.id) { S.goals = S.goals.filter(g => g.id !== p.old.id); paintSoft(); } if (table === "planner_routines" && p.old && p.old.id) { S.routines = S.routines.filter(g => g.id !== p.old.id); if (S.modal === "routines") openModal(routinesHtml()); } if (table === "planner_subjects" && p.old && p.old.id) { S.subjects = S.subjects.filter(g => g.id !== p.old.id); paintSoft(); } return; }
   const r = p.new; if (!r) return;
   if (!ingestServer(table, r)) return;
   if (table === "planner_blocks" && S.view === "day" && r.day === S.day) { paintBlocks(); return; }
   if (table === "planner_days" && S.view === "day" && r.day === S.day) { patchDay(); if (S.modal === "wiz") repaintWiz(); return; }
   if (table === "planner_routines") { if (S.modal === "routines" && !$(".mbox").contains(document.activeElement)) openModal(routinesHtml()); return; }
+  if (table === "planner_subjects") { if (S.modal === "subjects") { if (!$(".mbox").contains(document.activeElement)) openModal(subjectsHtml()); paintDday(); return; } paintSoft(); return; }
   paintSoft();
 }
 async function refreshAll(){
   if (S.local || !S.user) return;
   const months = [...S.months]; S.months.clear();
-  try { await Promise.all([loadGoals(), loadRoutines(), ...months.map(loadMonth), loadAround(S.day)]); seedVisible(); paintSoft(); } catch (e) {}
+  try { await Promise.all([loadGoals(), loadRoutines(), loadSubjects(), ...months.map(loadMonth), loadAround(S.day)]); seedVisible(); paintSoft(); } catch (e) {}
 }
 
 // ---------- AI 코치 ----------
@@ -520,6 +525,7 @@ function dayHeadHtml(){
     <button class="btn ai" data-act="coach">✦ AI 코치</button>
   </div>
   <div id="ritual">${ritualHtml()}</div>
+  <div id="dday">${ddayHtml()}</div>
   <div class="sheet focus" data-ink="day" style="--ar:${FOCUS_AR}"><span class="lbl">오늘의 한 줄</span><input data-day="focus" placeholder="오늘 가장 중요한 한 가지는?" value="${esc((S.days[S.day] || {}).focus)}" maxlength="80"></div>
   <div class="quick"><input id="qa" placeholder="＋ 빠른 추가 — 키워드 적고 Enter → 첫 빈 블럭으로" maxlength="40" enterkeyhint="done"><div id="inbox"></div></div>`;
 }
@@ -533,8 +539,8 @@ function goalOpts(row){
 }
 function blockHtml(i){
   const b = (S.blocks[S.day] || [])[i], tag = b ? b.tag : "normal", st = b ? b.status : "todo", empty = !b || !b.keyword.trim();
-  const g = b && b.goal_id && S.goals.find(x => x.id === b.goal_id);
-  return `<article class="blk t-${tag} s-${st}${empty ? " empty" : ""}${S.open.has(i) ? " open" : ""}" data-slot="${i}">
+  const g = b && b.goal_id && S.goals.find(x => x.id === b.goal_id), sj = subjOf(b);
+  return `<article class="blk t-${tag} s-${st}${empty ? " empty" : ""}${S.open.has(i) ? " open" : ""}${sj ? " has-sj" : ""}" data-slot="${i}"${sj ? ` style="--sc:${esc(sj.color)}"` : ""}>
     <div class="bh">
       <span class="grip" draggable="true" title="끌어서 순서 바꾸기" aria-label="순서 바꾸기">⠿</span>
       <button class="per" data-act="toggle" data-i="${i}">${SLOTS[i]}</button>${b && b.routine_id ? `<span class="rbadge" title="반복 블럭">↻</span>` : ""}
@@ -543,7 +549,7 @@ function blockHtml(i){
       ${timerBtn(b, i)}<button class="chk${st === "done" ? " on" : ""}" data-st="done" data-i="${i}" aria-label="완료">✓</button>
     </div>
     <div class="sheet" data-ink="blk" data-i="${i}" style="--ar:${BLOCK_AR}">
-      ${g ? `<span class="gl" style="--g:${goalColor(g)}">◆ ${esc(g.title)}</span>` : ""}
+      ${g || sj ? `<span class="bl-tags">${sj ? `<span class="gl sj" style="--g:${esc(sj.color)}">● ${esc(sj.name)}</span>` : ""}${g ? `<span class="gl" style="--g:${goalColor(g)}">◆ ${esc(g.title)}</span>` : ""}</span>` : ""}
       <input class="kw" data-f="keyword" data-i="${i}" placeholder="${["행동 키워드 — 예: 기획서 초안", "행동 키워드", "행동 키워드", "행동 키워드", "행동 키워드", "행동 키워드"][i]}" value="${esc(b && b.keyword)}" maxlength="40">
       <textarea class="dt" data-f="detail" data-i="${i}" placeholder="메모 · 세부 할 일" rows="3">${esc(b && b.detail)}</textarea>
       ${st === "moved" && b.moved_to ? `<span class="moved">→ ${pd(b.moved_to).getMonth() + 1}/${pd(b.moved_to).getDate()}로 미룸</span>` : ""}
@@ -551,7 +557,8 @@ function blockHtml(i){
     <div class="bf">
       ${b && (sess(b).length || planMin(b)) ? `<div class="pva">${pvaHtml(b)}</div>` : ""}
       <span class="sts">${Object.entries(STS).map(([k, t]) => `<button class="sb sb-${k}${st === k ? " on" : ""}" data-st="${k}" data-i="${i}">${t}</button>`).join("")}</span>
-      <span class="bf-r"><select data-f="goal_id" data-i="${i}" aria-label="주간 목표">${goalOpts(b)}</select>${empty && !(b && strokesOf(b.ink).length) ? "" : `<button class="clr" data-act="clear" data-i="${i}" title="블럭 비우기">비우기</button>`}</span>
+      <span class="bf-r">${S.subjects.length ? `<select data-f="subject_id" data-i="${i}" aria-label="과목">${subjOpts(b)}</select>` : ""}<select data-f="goal_id" data-i="${i}" aria-label="주간 목표">${goalOpts(b)}</select>${empty && !(b && strokesOf(b.ink).length) ? "" : `<button class="clr" data-act="clear" data-i="${i}" title="블럭 비우기">비우기</button>`}</span>
+      ${sj && sj.total_units ? `<label class="units"><span>진도</span><input type="number" inputmode="numeric" min="0" data-f="units" data-i="${i}" value="${b.units || ""}" placeholder="0"><span>${esc(sj.unit_label || "쪽")}</span><small class="note">${esc(sj.name)} ${sj.done_units}/${sj.total_units}${esc(sj.unit_label || "쪽")}</small></label>` : ""}
       <label class="pdca"><b>C</b><input data-f="check_note" data-i="${i}" placeholder="한 줄 회고 — 어땠나요?" value="${esc(b && b.check_note)}" maxlength="80"></label>
       <label class="pdca"><b>A</b><input data-f="act_note" data-i="${i}" placeholder="다음엔 이렇게" value="${esc(b && b.act_note)}" maxlength="80"></label>
     </div>
@@ -603,6 +610,7 @@ function reportHtml(mon){
   return `<section class="card report"><h3>이번 주 달성률 <small>${pd(mon).getMonth() + 1}/${pd(mon).getDate()} 주</small>${S.view !== "week" ? `<a class="chip rv-link" href="#/week?d=${mon}">✦ AI 주간 회고</a>` : ""}</h3>
     <div class="kpis"><div><b>${pctTxt(w.done, w.planned)}</b><small>블럭 완료 ${w.done}/${w.planned}</small></div><div><b>${pctTxt(w.coreDone, w.core)}</b><small>★ 코어 사수 ${w.coreDone}/${w.core}</small></div><div><b>${w.moved}</b><small>내일로 미룸</small></div></div>
     ${focusRep(mon)}
+    ${subjWeekHtml(mon)}
     <div class="bars">${w.days.map(x => `<button data-go="${x.d}" class="${x.d === S.day ? "sel" : ""}"><span class="bar"><i style="height:${x.planned / max * 100}%"></i><em style="height:${x.done / max * 100}%"></em></span><small>${WD[pd(x.d).getDay()]}</small></button>`).join("")}</div>
     ${wk.length ? `<h4>주간 블럭 배분</h4>${wk.map(g => { const u = goalUse(g, mon), t = g.target || 0; return `<div class="alloc" style="--g:${goalColor(g)}"><span>◆ ${esc(g.title)}</span><span class="num">${u.done}/${t || u.used}</span><span class="meter"><i style="width:${t ? Math.min(100, u.used / t * 100) : 0}%"></i><em style="width:${t ? Math.min(100, u.done / t * 100) : 0}%"></em></span></div>`; }).join("")}` : `<p class="note">주간 목표를 정하면 블럭 배분이 여기 보여요.</p>`}
   </section>`;
@@ -667,6 +675,7 @@ function monthSideHtml(first){
     <div class="kpis"><div><b>${pctTxt(M.done, M.planned)}</b><small>블럭 완료 ${M.done}/${M.planned}</small></div><div><b>${pctTxt(M.coreDone, M.core)}</b><small>★ 코어 사수</small></div><div><b>${M.reviewed}일</b><small>저녁 회고</small></div></div>
     ${M.plan ? `<p class="note">계획 ${fmtH(M.plan)} 중 실제 ${fmtH(M.focus)} (${pctTxt(M.focus, M.plan)})</p>` : ""}
   </section>
+  ${subjMonthHtml(first)}
   <section class="card"><h3>무엇을 가장 오래 공부했나</h3>
     ${M.top.length ? M.top.map(t => `<div class="mk-r"><span class="mk-n">${esc(t.k)}</span><span class="mk-b"><i style="width:${t.min / tmax * 100}%"></i></span><small class="num">${fmtH(t.min) || "0m"} · ${t.done}/${t.n}</small></div>`).join("") : `<p class="note">블럭 타이머로 공부 시간을 재면 여기에 모여요.</p>`}
   </section>
@@ -890,7 +899,7 @@ function ritualHtml(){
   const r = ritualState();
   if (r.morningDue) return `<button class="ritual due am" data-act="wiz-am"><span>☀︎</span><b>아침 계획 3분</b><small>어제 남은 일 정리 → 6블럭 채우기 → ★코어 고르기</small><em>시작 ›</em></button>`;
   if (r.eveningDue) return `<button class="ritual due pm" data-act="wiz-pm"><span>☾</span><b>저녁 회고 3분</b><small>블럭마다 완료·미룸 체크 → 한 줄 회고 → 내일 준비</small><em>시작 ›</em></button>`;
-  return `<div class="rituals"><button class="chip${r.planned ? " on" : ""}" data-act="wiz-am">☀︎ 아침 계획${r.planned ? " ✓" : ""}</button><button class="chip${r.reviewed ? " on" : ""}" data-act="wiz-pm">☾ 저녁 회고${r.reviewed ? " ✓" : ""}</button><button class="chip" data-act="routines">↻ 반복 블럭</button></div>`;
+  return `<div class="rituals"><button class="chip${r.planned ? " on" : ""}" data-act="wiz-am">☀︎ 아침 계획${r.planned ? " ✓" : ""}</button><button class="chip${r.reviewed ? " on" : ""}" data-act="wiz-pm">☾ 저녁 회고${r.reviewed ? " ✓" : ""}</button><button class="chip" data-act="routines">↻ 반복 블럭</button><button class="chip" data-act="subjects">📚 과목·시험</button></div>`;
 }
 function streak(){
   let n = 0, d = today();
@@ -1170,7 +1179,7 @@ function hudHtml(){
   if (b) {
     const o = openSess(b), pm = planMin(b);
     return `<div class="hud on"><span class="pulse"></span>
-      <button class="hud-k" data-act="focus" data-id="${b.id}"><small>${b.day === today() ? "" : `${pd(b.day).getMonth() + 1}/${pd(b.day).getDate()} · `}${SLOTS[b.slot]}${o.m === "pomo" ? ` · 🍅 ${pomoRounds(b) + 1}라운드` : ""}</small><b>${esc(b.keyword)}</b></button>
+      <button class="hud-k" data-act="focus" data-id="${b.id}"><small>${subjOf(b) ? `${esc(subjOf(b).name)} · ` : ""}${b.day === today() ? "" : `${pd(b.day).getMonth() + 1}/${pd(b.day).getDate()} · `}${SLOTS[b.slot]}${o.m === "pomo" ? ` · 🍅 ${pomoRounds(b) + 1}라운드` : ""}</small><b>${esc(b.keyword)}</b></button>
       <span class="hud-t num" data-tick="${b.id}">${tickText(b)}</span>
       ${pm ? `<span class="hud-p">계획 ${fmtDur(pm * 60)}</span>` : ""}
       <button class="ib" data-tmr="pause" data-id="${b.id}" title="일시정지">⏸</button><button class="ib" data-tmr="done" data-id="${b.id}" title="완료">✓</button><button class="ib" data-act="focus" data-id="${b.id}" title="집중 화면">⤢</button></div>`;
@@ -1199,7 +1208,7 @@ function paintFocus(){
   const o = openSess(b), pm = planMin(b), a = actualSec(b), pomo = o ? o.m === "pomo" : LS.get("b6:tmode", "free") === "pomo";
   el.innerHTML = `<div class="fo t-${b.tag}">
     <button class="ib fo-x" data-act="focus-x" title="닫기">×</button>
-    <small class="fo-slot">${SLOTS[b.slot]}${b.tag === "core" ? " · ★ 코어" : ""}</small>
+    <small class="fo-slot">${subjOf(b) ? `<i class="sjdot" style="--g:${esc(subjOf(b).color)}"></i>${esc(subjOf(b).name)} · ` : ""}${SLOTS[b.slot]}${b.tag === "core" ? " · ★ 코어" : ""}</small>
     <h2>${esc(b.keyword)}</h2>
     <div class="fo-ring" id="fo-ring" data-id="${b.id}" style="--p:${ringP(b)}"><div>
       ${S.brk && !o ? `<b class="num" id="brk-t">${fmtClock((S.brk.until - Date.now()) / 1000)}</b><small>${S.brk.over ? "휴식 끝" : "☕ 쉬는 시간"}</small>`
@@ -1322,9 +1331,11 @@ function weekPayload(mon){
   const days = Array.from({ length: 7 }, (_, i) => addD(mon, i)).map(d => {
     const dd = S.days[d] || {};
     return { d, wd: WD[pd(d).getDay()], mood: dd.mood || null, planned: !!dd.planned_at, reviewed: !!dd.reviewed_at, focus: dd.focus || "", review: dd.review || "",
-      blocks: (S.blocks[d] || []).filter(b => b && b.keyword.trim()).map(b => ({ slot: b.slot, keyword: b.keyword, tag: b.tag, status: b.status, plan: planMin(b), actual: Math.round(actualSec(b) / 60), check: b.check_note, act: b.act_note })) };
+      blocks: (S.blocks[d] || []).filter(b => b && b.keyword.trim()).map(b => ({ slot: b.slot, keyword: subjOf(b) ? `[${subjOf(b).name}] ${b.keyword}` : b.keyword, tag: b.tag, status: b.status, plan: planMin(b), actual: Math.round(actualSec(b) / 60), check: b.check_note, act: b.act_note })) };
   });
   const goals = weekGoals(mon).map(g => { const u = goalUse(g, mon); return { title: g.title, target: g.target || 0, used: u.used, done: u.done }; });
+  const subjects = S.subjects.filter(x => x.active !== false).map(x => { const D = ddayInfo(x); return { name: x.name, weeklyTargetMin: x.weekly_goal_min || 0, weekMin: Math.round(subjMin(x.id, mon, addD(mon, 6))), exam: x.exam_date ? `${x.exam_name || x.name} ${x.exam_date} (D-${D.left})` : null, progress: x.total_units ? `${x.done_units}/${x.total_units}${x.unit_label}` : null }; });
+  if (subjects.length) goals.push(...subjects.map(x => ({ title: `과목 ${x.name}${x.exam ? ` · 시험 ${x.exam}` : ""}${x.progress ? ` · 진도 ${x.progress}` : ""}`, target: Math.round(x.weeklyTargetMin / 60), used: Math.round(x.weekMin / 60), done: Math.round(x.weekMin / 60) })));
   return { mode: "planner_week", week: mon, days, goals,
     stats: { done: w.done, planned: w.planned, core: w.core, coreDone: w.coreDone, moved: w.moved,
       focusMin: Math.round(per.reduce((t, x) => t + x.act, 0) / 60), planMin: Math.round(per.reduce((t, x) => t + x.plan, 0) / 60), am: slotRate(0), pm: slotRate(1), ev: slotRate(2) } };
@@ -1388,6 +1399,155 @@ function saveRevNote(mon, v){
   rvT = setTimeout(() => sb.from("planner_week_reviews").upsert({ user_id: S.user.id, week: mon, ai: S.reviews[mon].ai || {}, note: v, updated_at: new Date().toISOString() }, { onConflict: "user_id,week" }).then(({ error }) => error && toast("저장하지 못했어요")), 700);
 }
 
+// ---------- 과목 · 시험 D-day ----------
+// 블럭에 과목을 붙이면 타이머 시간이 과목별로 모여요. 시험 날짜와 범위를 넣으면 하루에 필요한 양을 거꾸로 계산해요.
+const SJ_COLORS = ["#5b7cfa", "#e0645c", "#2fa77a", "#d99a1e", "#9b6bd6", "#1f9bb8", "#d4588f", "#7a8a3c"];
+async function loadSubjects(){
+  if (S.local) { S.subjects = Object.values(LOCAL.db().subjects || {}); return; }
+  const { data, error } = await sb.from("planner_subjects").select("*").order("sort").order("created_at");
+  if (error) return;
+  const ids = new Set(data.map(r => r.id));
+  S.subjects = S.subjects.filter(r => ids.has(r.id) || OB[kOf("planner_subjects", r)]);
+  data.forEach(r => ingestServer("planner_subjects", r));
+}
+const subjOf = b => b && b.subject_id ? S.subjects.find(x => x.id === b.subject_id) || null : null;
+function subjOpts(b){
+  const list = S.subjects.filter(x => x.active !== false || (b && b.subject_id === x.id));
+  return `<option value="">과목 없음</option>${list.map(x => `<option value="${x.id}"${b && b.subject_id === x.id ? " selected" : ""}>● ${esc(x.name || "이름 없음")}</option>`).join("")}`;
+}
+function addSubject(fields){
+  const x = { id: uuid(), user_id: S.user ? S.user.id : null, name: "", color: SJ_COLORS[S.subjects.length % SJ_COLORS.length], weekly_goal_min: 0, exam_name: "", exam_date: null, total_units: 0, unit_label: "쪽", done_units: 0, review_days: 3, active: true, sort: S.subjects.length, created_at: new Date().toISOString(), ...fields };
+  S.subjects.push(x); queue("planner_subjects", x); return x;
+}
+async function delSubject(id){
+  S.subjects = S.subjects.filter(r => r.id !== id);
+  for (const a of Object.values(S.blocks)) for (const b of a) if (b && b.subject_id === id) b.subject_id = null;   // 서버는 on delete set null
+  if (S.local) { LOCAL.del("planner_subjects", id); for (const a of Object.values(S.blocks)) for (const b of a) if (b && b.units && !b.subject_id) queue("planner_blocks", b); return; }
+  delete OB[`planner_subjects|${id}`]; delete BASE[`planner_subjects|${id}`]; saveOB();
+  const { error } = await sb.from("planner_subjects").delete().eq("id", id);
+  if (error) toast("삭제하지 못했어요: " + error.message);
+}
+// 블럭 진도를 과목 누적 진도로 옮기기
+function moveUnits(fromId, toId, n){
+  if (!n) return;
+  const f = fromId && S.subjects.find(x => x.id === fromId), t = toId && S.subjects.find(x => x.id === toId);
+  if (f) { f.done_units = Math.max(0, (Number(f.done_units) || 0) - n); queue("planner_subjects", f); }
+  if (t) { t.done_units = Math.max(0, (Number(t.done_units) || 0) + n); queue("planner_subjects", t); }
+}
+// 기간 안 과목 공부 시간(분)
+function subjMin(id, from, to){
+  let m = 0;
+  for (let d = from; d <= to; d = addD(d, 1)) (S.blocks[d] || []).forEach(b => { if (b && b.subject_id === id) m += actualSec(b) / 60; });
+  return m;
+}
+function subjUnits(id, from, to){
+  let n = 0;
+  for (let d = from; d <= to; d = addD(d, 1)) (S.blocks[d] || []).forEach(b => { if (b && b.subject_id === id) n += Number(b.units) || 0; });
+  return n;
+}
+const dayDiff = (a, b) => Math.round((pd(b) - pd(a)) / 864e5);
+// D-day 계산: 남은 양 ÷ (남은 날 − 복습일) = 하루 필요량, 최근 7일 속도로 예상 완주일
+function ddayInfo(x){
+  const td = today(), left = x.exam_date ? dayDiff(td, x.exam_date) : null;
+  const total = Number(x.total_units) || 0, done = Math.min(total, Number(x.done_units) || 0), remain = Math.max(0, total - done);
+  const rv = Math.max(0, Number(x.review_days) || 0);
+  const study = left == null ? null : Math.max(1, left - rv > 0 ? left - rv : left);   // 진도 나갈 날 (오늘 포함)
+  const pace = subjUnits(x.id, addD(td, -6), td) / 7;                                    // 최근 7일 하루 평균
+  const todayU = subjUnits(x.id, td, td);
+  const need = total && left != null && left >= 0 ? Math.ceil(Math.min(total - done + todayU, total) / Math.max(1, study)) : null;   // 오늘 아침 기준 남은 양으로
+  const finish = remain && pace > 0 ? addD(td, Math.ceil(remain / pace)) : null;
+  const target = x.exam_date ? addD(x.exam_date, -rv) : null;
+  let st = null;
+  if (total && x.exam_date) {
+    if (!remain) st = ["done", "범위 완주 🎉"];
+    else if (left < 0) st = ["past", "시험 끝"];
+    else if (!pace) st = ["none", "속도 기록 없음"];
+    else if (finish <= addD(target, -2)) st = ["ok", "여유"];
+    else if (finish <= target) st = ["fit", "딱 맞음"];
+    else if (finish <= x.exam_date) st = ["tight", "빠듯 · 복습일 줄어요"];
+    else st = ["risk", "위험 · 속도 올려야 해요"];
+  }
+  return { left, total, done, remain, need, pace, todayU, finish, target, st, pct: total ? done / total : 0 };
+}
+const ddTxt = n => n == null ? "" : n > 0 ? `D-${n}` : n === 0 ? "D-DAY" : `D+${-n}`;
+const md = d => `${pd(d).getMonth() + 1}/${pd(d).getDate()}`;
+function ddayHtml(){
+  if (S.day !== today()) return "";
+  const list = S.subjects.filter(x => x.active !== false && x.exam_date && dayDiff(today(), x.exam_date) >= -1).sort((a, b) => a.exam_date < b.exam_date ? -1 : 1);
+  if (!list.length) return S.subjects.length ? "" : `<button class="dd-empty" data-act="subjects">📚 과목과 시험 날짜를 넣으면 D-day와 하루 분량을 계산해 줘요 ›</button>`;
+  return `<div class="dd">${list.map(x => {
+    const D = ddayInfo(x), u = esc(x.unit_label || "쪽");
+    return `<button class="dd-c${D.st ? " st-" + D.st[0] : ""}" data-act="subjects" style="--g:${esc(x.color)}">
+      <span class="dd-n">${ddTxt(D.left)}</span>
+      <span class="dd-b"><b>${esc(x.exam_name || x.name)}</b>
+        ${D.total ? `<span class="dd-bar"><i style="width:${(D.pct * 100).toFixed(1)}%"></i></span>
+        <small>${D.remain ? `오늘 <b>${D.todayU}/${D.need}${u}</b> · ` : ""}진도 ${Math.round(D.pct * 100)}% (${D.done}/${D.total}${u})${D.finish ? ` · 예상 완주 ${md(D.finish)}` : ""}</small>` : `<small>${md(x.exam_date)} · 범위를 넣으면 하루 분량을 계산해요</small>`}
+      </span>
+      ${D.st ? `<em class="dd-st">${D.st[1]}</em>` : ""}
+    </button>`;
+  }).join("")}</div>`;
+}
+function paintDday(){ const el = $("#dday"); if (el) el.innerHTML = ddayHtml(); }
+function subjWeekHtml(mon){
+  const list = S.subjects.filter(x => x.active !== false), sun = addD(mon, 6);
+  if (!list.length) return "";
+  const rows = list.map(x => ({ x, m: subjMin(x.id, mon, sun), g: Number(x.weekly_goal_min) || 0 }));
+  const mx = Math.max(1, ...rows.map(r => Math.max(r.m, r.g)));
+  return `<h4>과목별 공부 시간</h4>${rows.map(({ x, m, g }) => `<div class="alloc" style="--g:${esc(x.color)}"><span>● ${esc(x.name)}</span><span class="num">${fmtH(m) || "0m"}${g ? ` / ${fmtH(g)}` : ""}</span><span class="meter">${g ? `<i style="width:${g / mx * 100}%"></i>` : ""}<em style="width:${Math.min(100, m / mx * 100)}%"></em></span></div>`).join("")}`;
+}
+function subjMonthHtml(first){
+  const list = S.subjects, ym = first.slice(0, 7), last = ds(new Date(+ym.slice(0, 4), +ym.slice(5, 7), 0));
+  if (!list.length) return "";
+  const rows = list.map(x => ({ x, m: subjMin(x.id, first, last), u: subjUnits(x.id, first, last) })).filter(r => r.m >= 1 || r.u).sort((a, b) => b.m - a.m);
+  const mx = Math.max(1, ...rows.map(r => r.m));
+  return `<section class="card"><h3>과목별 공부 시간</h3>${rows.length ? rows.map(({ x, m, u }) => `<div class="mk-r" style="--g:${esc(x.color)}"><span class="mk-n">● ${esc(x.name)}</span><span class="mk-b sj"><i style="width:${m / mx * 100}%"></i></span><small class="num">${fmtH(m) || "0m"}${u ? ` · ${u}${esc(x.unit_label || "쪽")}` : ""}</small></div>`).join("") : `<p class="note">블럭에 과목을 붙이고 타이머를 쓰면 여기에 모여요.</p>`}</section>`;
+}
+function subjectsHtml(){
+  const td = today();
+  return `<h2>📚 과목 · 시험</h2>
+    <p class="note">블럭에 과목을 붙이면 공부 시간이 과목별로 쌓여요. 시험 날짜와 범위를 넣으면 <b>남은 양 ÷ (남은 날 − 복습일)</b>로 하루 분량을 계산하고, 최근 7일 속도로 완주일을 예상해요.</p>
+    <div class="sj-list">${S.subjects.length ? S.subjects.map(x => { const D = ddayInfo(x), u = esc(x.unit_label || "쪽"); return `<div class="sj${x.active === false ? " off" : ""}" style="--g:${esc(x.color)}">
+      <div class="sj-top">
+        <input type="color" data-s="color" data-sid="${x.id}" value="${esc(x.color)}" aria-label="색">
+        <input class="sj-name" data-s="name" data-sid="${x.id}" value="${esc(x.name)}" placeholder="과목 이름" maxlength="24">
+        <button class="chip${x.active !== false ? " on" : ""}" data-sact="toggle" data-sid="${x.id}">${x.active !== false ? "켜짐" : "꺼짐"}</button>
+        <button class="x" data-sact="del" data-sid="${x.id}" aria-label="삭제">×</button>
+      </div>
+      <div class="sj-g">
+        <label><span>주간 목표</span><input type="number" inputmode="decimal" min="0" step="0.5" data-s="weekly_h" data-sid="${x.id}" value="${x.weekly_goal_min ? +(x.weekly_goal_min / 60).toFixed(1) : ""}" placeholder="0"><em>시간</em></label>
+        <label><span>시험</span><input data-s="exam_name" data-sid="${x.id}" value="${esc(x.exam_name)}" placeholder="예: 중간고사" maxlength="30"></label>
+        <label><span>시험일</span><input type="date" data-s="exam_date" data-sid="${x.id}" value="${x.exam_date || ""}" min="${addD(td, -30)}"></label>
+        <label><span>범위</span><input type="number" inputmode="numeric" min="0" data-s="total_units" data-sid="${x.id}" value="${x.total_units || ""}" placeholder="총량"><input class="u" data-s="unit_label" data-sid="${x.id}" value="${esc(x.unit_label || "쪽")}" maxlength="6"></label>
+        <label><span>한 양</span><input type="number" inputmode="numeric" min="0" data-s="done_units" data-sid="${x.id}" value="${x.done_units || ""}" placeholder="0"><em>${u}</em></label>
+        <label><span>복습일</span><input type="number" inputmode="numeric" min="0" max="60" data-s="review_days" data-sid="${x.id}" value="${x.review_days ?? 3}"><em>일 남기기</em></label>
+      </div>
+      <p class="sj-sum" data-ssum="${x.id}">${sjSumTxt(x, D)}</p>
+    </div>`; }).join("") : `<p class="note center">아직 없어요. 아래에서 과목을 추가해 보세요.</p>`}</div>
+    <form class="addg" id="sj-add"><input placeholder="＋ 과목 이름 (예: 정보처리기사, 영어, 수학)" maxlength="24"><button class="btn">추가</button></form>
+    <div class="row"><span></span><button class="btn primary" data-act="close">닫기</button></div>`;
+}
+function sjSumTxt(x, D){
+  const u = esc(x.unit_label || "쪽"), wk = subjMin(x.id, monday(today()), addD(monday(today()), 6));
+  const parts = [`이번 주 ${fmtH(wk) || "0m"}${x.weekly_goal_min ? ` / ${fmtH(x.weekly_goal_min)}` : ""}`];
+  if (x.exam_date) parts.push(`${ddTxt(D.left)} (${md(x.exam_date)})`);
+  if (D.total && D.need != null && D.remain) parts.push(`하루 ${D.need}${u} 필요 (복습 ${x.review_days || 0}일 빼고)`);
+  if (D.total) parts.push(`진도 ${Math.round(D.pct * 100)}%`);
+  if (D.pace) parts.push(`최근 하루 ${+D.pace.toFixed(1)}${u}`);
+  if (D.finish) parts.push(`예상 완주 ${md(D.finish)}`);
+  if (D.st) parts.push(`<b class="st-${D.st[0]}">${D.st[1]}</b>`);
+  return parts.join(" · ");
+}
+function setSubj(x, k, v){
+  if (k === "weekly_h") { x.weekly_goal_min = Math.max(0, Math.round((parseFloat(v) || 0) * 60)); }
+  else if (["total_units", "done_units", "review_days"].includes(k)) x[k] = Math.max(0, parseInt(v) || 0);
+  else if (k === "exam_date") x[k] = v || null;
+  else x[k] = v;
+  queue("planner_subjects", x);
+  const sm = document.querySelector(`[data-ssum="${x.id}"]`); if (sm) sm.innerHTML = sjSumTxt(x, ddayInfo(x));
+  if (k === "color") { const c = sm && sm.closest(".sj"); if (c) c.style.setProperty("--g", v); }
+  paintDday();
+}
+
 // ---------- 이벤트 ----------
 const app = document.getElementById("app");
 document.addEventListener("input", e => {
@@ -1403,9 +1563,22 @@ document.addEventListener("input", e => {
     }
     refreshPP(); return;
   }
+  if (t.dataset.s && t.dataset.sid) {
+    const x = S.subjects.find(y => y.id === t.dataset.sid); if (!x) return;
+    if (t.type === "date" || t.type === "color") return;   // change에서 처리
+    setSubj(x, t.dataset.s, t.value); return;
+  }
+  if (t.dataset.f === "units" && t.dataset.i != null) {
+    const row = ensureBlock(S.day, Number(t.dataset.i)), n = Math.max(0, parseInt(t.value) || 0), old = Number(row.units) || 0;
+    if (n === old) return;
+    row.units = n; queue("planner_blocks", row); moveUnits(null, row.subject_id, n - old);
+    const sj = subjOf(row), sm = t.closest(".units") && t.closest(".units").querySelector(".note");
+    if (sj && sm) sm.textContent = `${sj.name} ${sj.done_units}/${sj.total_units}${sj.unit_label || "쪽"}`;
+    paintDday(); return;
+  }
   if (t.dataset.f && t.dataset.i != null) {
     const row = ensureBlock(S.day, Number(t.dataset.i));
-    if (t.dataset.f === "goal_id") return;
+    if (t.dataset.f === "goal_id" || t.dataset.f === "subject_id") return;
     row[t.dataset.f] = t.value;
     if (t.dataset.f === "keyword" && t.closest(".blk")) t.closest(".blk").classList.toggle("empty", !t.value.trim());
     queue("planner_blocks", row); return;
@@ -1426,6 +1599,8 @@ document.addEventListener("change", e => {
   const t = e.target;
   if (t.dataset.nt) { saveNotify({ [t.dataset.nt]: t.dataset.nt === "blk_lead" ? Number(t.value) : t.value }); return; }
   if (t.dataset.pp && S.pp) { if (t.dataset.pp !== "z") Ink.setPen(S.pp, { c: Ink.pens[S.pp].c }); return; }
+  if (t.dataset.s && t.dataset.sid && (t.type === "date" || t.type === "color")) { const x = S.subjects.find(y => y.id === t.dataset.sid); if (x) setSubj(x, t.dataset.s, t.value); return; }
+  if (t.dataset.f === "subject_id") { const row = ensureBlock(S.day, Number(t.dataset.i)), nv = t.value || null; moveUnits(row.subject_id, nv, Number(row.units) || 0); row.subject_id = nv; queue("planner_blocks", row); paintBlocks(); paintDday(); return; }
   if (t.dataset.f === "goal_id") { const row = ensureBlock(S.day, Number(t.dataset.i)); row.goal_id = t.value || null; queue("planner_blocks", row); paintBlocks(); return; }
   if (t.dataset.r === "slot") { const r = S.routines.find(x => x.id === t.dataset.rid); if (r) { r.slot = Number(t.value); queue("planner_routines", r); } return; }
   if (t.dataset.g === "parent_id") { const g = S.goals.find(x => x.id === t.dataset.gid); if (g) { g.parent_id = t.value || null; queue("planner_goals", g); paint(); } return; }
@@ -1441,6 +1616,12 @@ document.addEventListener("submit", async e => {
     const btn = e.target.querySelector("button"); btn.disabled = true;
     const { error } = await sb.auth.signInWithPassword({ email: $("#em").value.trim(), password: $("#pw").value });
     btn.disabled = false; if (error) toast("로그인 실패: " + error.message);
+    return;
+  }
+  if (e.target.id === "sj-add") {
+    const v = e.target.querySelector("input").value.trim(); if (!v) return;
+    addSubject({ name: v });
+    openModal(subjectsHtml()); const i = $("#sj-add input"); i && i.focus();
     return;
   }
   if (e.target.id === "rt-add") {
@@ -1478,6 +1659,12 @@ document.addEventListener("click", e => {
   if (A.unbox) { const d = ensureDay(S.day); d.inbox = (d.inbox || []).filter(x => x.id !== A.unbox); queue("planner_days", d); patchDay(); repaintWiz(); return; }
   if (A.mood) { const d = ensureDay(S.day); d.mood = d.mood === Number(A.mood) ? null : Number(A.mood); queue("planner_days", d); patchDay(); $$("#modal [data-mood]").forEach(b => b.classList.toggle("on", Number(b.dataset.mood) === d.mood)); return; }
   if (A.wy || A.wtag || A.wcore || A.wst || ["wiz-next", "wiz-back", "wiz-done"].includes(A.act)) { wizAction(A, t); return; }
+  if (A.sact) {
+    const x = S.subjects.find(y => y.id === A.sid); if (!x) return;
+    if (A.sact === "del") { if (!confirm(`'${x.name || "과목"}'을 지울까요? (블럭에 붙은 과목 표시만 사라지고 블럭은 그대로 있어요)`)) return; delSubject(x.id).then(() => { openModal(subjectsHtml()); paintDday(); }); return; }
+    if (A.sact === "toggle") { x.active = x.active === false; queue("planner_subjects", x); openModal(subjectsHtml()); paintDday(); }
+    return;
+  }
   if (A.ract || A.rdow || A.rtag) {
     const r = S.routines.find(x => x.id === A.rid); if (!r) return;
     if (A.ract === "del") { if (!confirm(`'${r.keyword || "반복 블럭"}'을 지울까요? (이미 들어간 블럭은 그대로 있어요)`)) return; delRoutine(r.id).then(() => openModal(routinesHtml())); return; }
@@ -1511,7 +1698,8 @@ document.addEventListener("click", e => {
     case "clear": {
       const i = Number(A.i), row = (S.blocks[S.day] || [])[i]; if (!row) break;
       if (!confirm(`${SLOTS[i]} 블럭을 비울까요? (글자·필기·회고 모두)`)) break;
-      Object.assign(row, { keyword: "", detail: "", time_hint: "", tag: "normal", status: "todo", goal_id: null, check_note: "", act_note: "", moved_to: null, sessions: [] });
+      moveUnits(row.subject_id, null, Number(row.units) || 0);
+      Object.assign(row, { keyword: "", detail: "", time_hint: "", tag: "normal", status: "todo", goal_id: null, check_note: "", act_note: "", moved_to: null, sessions: [], subject_id: null, units: 0 });
       const sh = t.closest(".blk").querySelector(".sheet"); if (sh && sh._ink) sh._ink.clear(); else row.ink = { v: 1, ar: BLOCK_AR, strokes: [] };
       queue("planner_blocks", row); paintBlocks(); toast("비웠어요 · 필기는 ↶로 되돌릴 수 있어요"); break;
     }
@@ -1523,11 +1711,12 @@ document.addEventListener("click", e => {
     case "askcoach": { const v = $("#coach-in").value.trim(); if (!v) { toast("할 일을 적어 주세요"); return; } S.coach = null; askCoach(v); break; }
     case "applyall": if (confirm("완료한 블럭을 빼고 오늘 블럭을 AI 배분으로 바꿀까요?")) applyCoach(true); break;
     case "applyempty": applyCoach(false); break;
-    case "close": { const was = S.modal; closeModal(); if (was === "wiz" || was === "routines") paint(); break; }
+    case "close": { const was = S.modal; closeModal(); if (was === "wiz" || was === "routines" || was === "subjects") paint(); break; }
     case "focus": S.focus = true; S.focusId = A.id; paintFocus(); break;
     case "focus-x": S.focus = false; paintFocus(); break;
     case "brk-x": S.brk = null; refreshHud(); paintFocus(); tick(true); break;
     case "routines": S.modal = "routines"; openModal(routinesHtml()); break;
+    case "subjects": S.modal = "subjects"; openModal(subjectsHtml()); break;
     case "tpl-save": saveTemplate(); break;
     case "wiz-am": openWiz("am"); break;
     case "wiz-pm": openWiz("pm"); break;
@@ -1539,7 +1728,7 @@ document.addEventListener("keydown", e => {
   const typing = e.target.matches && e.target.matches("input,textarea,select");
   if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "z" && !typing && S.view === "day") { e.preventDefault(); e.shiftKey ? Ink.redo() : Ink.undo(); }
   if (e.key === "Escape" && S.focus && !S.modal) { S.focus = false; paintFocus(); return; }
-  if (e.key === "Escape" && S.modal) { const was = S.modal; closeModal(); if (was === "wiz" || was === "routines") paint(); }
+  if (e.key === "Escape" && S.modal) { const was = S.modal; closeModal(); if (was === "wiz" || was === "routines" || was === "subjects") paint(); }
 });
 
 // 드래그 앤 드롭으로 블럭 순서 바꾸기 (맥)
@@ -1591,8 +1780,8 @@ function seedVisible(){
 // ---------- 시작 ----------
 async function start(){
   S.ready = true;
-  if (S.local) { S.user = null; await Promise.all([loadGoals(), loadRoutines()]); route(); return; }
-  await Promise.all([loadGoals().catch(() => {}), loadRoutines().catch(() => {}), flush()]);
+  if (S.local) { S.user = null; await Promise.all([loadGoals(), loadRoutines(), loadSubjects()]); route(); return; }
+  await Promise.all([loadGoals().catch(() => {}), loadRoutines().catch(() => {}), loadSubjects().catch(() => {}), flush()]);
   subscribe();
   route();
 }
