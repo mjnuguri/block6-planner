@@ -1,5 +1,5 @@
 // Inkday — 하루 6블럭 하이브리드 플래너 (아이폰·아이패드·맥 실시간 동기화)
-import { Ink, attach, setShield, initShield } from "./ink.js?v=7";
+import { Ink, attach, setShield, initShield, BRUSHES, TOKEN_HEX, colorCss, strokeSvg } from "./ink.js?v=8";
 
 const CFG = window.MONEYBOOK_CONFIG || {};
 const sb = CFG.supabaseUrl && window.supabase ? window.supabase.createClient(CFG.supabaseUrl, CFG.supabaseAnonKey, { auth: { persistSession: true, autoRefreshToken: true } }) : null;
@@ -431,20 +431,74 @@ function topHtml(){
   </header>`;
 }
 function inkbarHtml(){
-  const t = Ink.tool, on = (k, c) => t.kind === k && (!c || t.color === c) ? " on" : "";
+  const k = Ink.tool.kind, P = Ink.pens, ck = k === "hl" ? "hl" : "pen", cur = P[ck].c;
   return `<div class="inkbar" role="toolbar" aria-label="필기 도구">
     <button class="ib pen-mode${Ink.mode ? " on" : ""}" data-act="inkmode" title="마우스·손가락으로 필기 (애플펜슬은 항상 필기돼요)">✍︎</button>
     <span class="sep"></span>
-    ${["k", "b", "r"].map(c => `<button class="dot pen c-${c}${on("pen", c)}" data-ink="pen:${c}" title="펜"></button>`).join("")}
+    <button class="ib tool${k === "pen" ? " on" : ""}" data-ink="pen" title="펜 · 한 번 더 누르면 종류·색·굵기"><span>${BRUSHES[P.pen.b].icon}</span><i class="tdot" style="background:${colorCss(P.pen.c)}"></i></button>
+    <button class="ib tool${k === "hl" ? " on" : ""}" data-ink="hl" title="형광펜 · 한 번 더 누르면 색·굵기"><span class="hlic" style="background:${colorCss(P.hl.c)}"></span></button>
+    <button class="ib${k === "eraser" ? " on" : ""}" data-ink="eraser" title="지우개">⌫</button>
     <span class="sep"></span>
-    ${["y", "m", "p"].map(c => `<button class="dot hl c-${c}${on("hl", c)}" data-ink="hl:${c}" title="형광펜"></button>`).join("")}
+    ${P[ck].recent.slice(0, 3).map(c => `<button class="dot${ck === "hl" ? " hl" : ""}${c === cur && k !== "eraser" ? " on" : ""}" data-pc="${esc(c)}" style="background:${colorCss(c)}" title="최근 색"></button>`).join("")}
+    <button class="ib more${S.pp ? " on" : ""}" data-act="penpanel" title="펜 종류 · 색 · 굵기">⋯</button>
     <span class="sep"></span>
-    <button class="ib${on("eraser")}" data-ink="eraser" title="지우개">⌫</button>
     <button class="ib" data-act="undo" title="실행 취소" ${Ink.canUndo() ? "" : "disabled"}>↶</button>
     <button class="ib" data-act="redo" title="다시 실행" ${Ink.canRedo() ? "" : "disabled"}>↷</button>
     <button class="ib${Ink.hidden ? " on" : ""}" data-act="inkhide" title="필기 숨기기/보이기">${Ink.hidden ? "◌" : "◉"}</button>
   </div>`;
 }
+
+// ---------- 펜 설정 패널: 종류 · 색 · 굵기 ----------
+const SWATCH = { pen: ["k", "b", "r", "#2e9e5b", "#f08a24", "#7b4fd6", "#8b5a2b", "#8a8f98"], hl: ["y", "m", "p", "#ffa94d", "#74c0fc", "#b197fc"] };
+const SAT = { pen: 72, hl: 95 };
+function hexHsl(hex){
+  let [r, g, b] = [1, 3, 5].map(i => parseInt(hex.slice(i, i + 2), 16) / 255);
+  const mx = Math.max(r, g, b), mn = Math.min(r, g, b), l = (mx + mn) / 2; let h = 0, s = 0;
+  if (mx !== mn) { const d = mx - mn; s = l > 0.5 ? d / (2 - mx - mn) : d / (mx + mn);
+    h = mx === r ? (g - b) / d + (g < b ? 6 : 0) : mx === g ? (b - r) / d + 2 : (r - g) / d + 4; h *= 60; }
+  return [Math.round(h), Math.round(s * 100), Math.round(l * 100)];
+}
+function hslHex(h, s, l){
+  s /= 100; l /= 100; const k = n => (n + h / 30) % 12, a = s * Math.min(l, 1 - l);
+  const f = n => Math.round(255 * (l - a * Math.max(-1, Math.min(k(n) - 3, 9 - k(n), 1)))).toString(16).padStart(2, "0");
+  return `#${f(0)}${f(8)}${f(4)}`;
+}
+const toHex = c => /^#[0-9a-f]{6}$/i.test(c) ? c : TOKEN_HEX[c] || "#1d1d1f";
+function ppPreview(kind){
+  const P = Ink.pens[kind], ar = 5, n = 40;
+  const p = Array.from({ length: n }, (_, i) => { const x = 0.07 + 0.86 * i / (n - 1); return [x, 0.5 + 0.26 * Math.sin(x * Math.PI * 2.3), 0.3 + 0.6 * Math.sin(Math.PI * i / (n - 1))]; });
+  const st = { id: "pv", t: kind, c: P.c, w: (kind === "hl" ? 0.022 : 0.0042) * (P.z || 1) * 2.2, pr: 1, sm: Ink.smooth, p, ...(kind === "pen" ? { b: P.b } : {}) };
+  return `<svg class="ink-layer pp-svg" viewBox="0 0 1000 200" preserveAspectRatio="none">${strokeSvg(st, ar)}</svg>`;
+}
+function penPanelHtml(kind){
+  const P = Ink.pens[kind], [h, , l] = hexHsl(toHex(P.c));
+  return `<div class="pp-h"><span class="seg"><button class="${kind === "pen" ? "on" : ""}" data-ppk="pen">펜</button><button class="${kind === "hl" ? "on" : ""}" data-ppk="hl">형광펜</button></span><button class="ib" data-act="pp-x" aria-label="닫기">×</button></div>
+    ${kind === "pen" ? `<div class="pp-types">${Object.entries(BRUSHES).map(([k, b]) => `<button class="${P.b === k ? "on" : ""}" data-pb="${k}"><span>${b.icon}</span>${b.name}</button>`).join("")}</div>` : ""}
+    <div class="pp-prev" id="pp-prev">${ppPreview(kind)}</div>
+    <div class="pp-sw">${SWATCH[kind].map(c => `<button class="dot${kind === "hl" ? " hl" : ""}${c === P.c ? " on" : ""}" data-pc="${c}" style="background:${colorCss(c)}"></button>`).join("")}</div>
+    <label class="pp-sl"><span>색상</span><input type="range" min="0" max="359" value="${h}" data-pp="h" class="hue"></label>
+    <label class="pp-sl"><span>밝기</span><input type="range" min="${kind === "hl" ? 45 : 8}" max="${kind === "hl" ? 85 : 70}" value="${l}" data-pp="l" id="pp-l" class="lum" style="--h:${h};--s:${SAT[kind]}%"></label>
+    <label class="pp-sl"><span>굵기</span><input type="range" min="0.4" max="${kind === "hl" ? 2.5 : 4}" step="0.1" value="${P.z || 1}" data-pp="z"><b class="num" id="pp-z">${(P.z || 1).toFixed(1)}×</b></label>`;
+}
+function openPP(kind){
+  const el = $("#penpanel"); if (!el) return;
+  S.pp = kind; el.innerHTML = penPanelHtml(kind); el.classList.add("on");
+  const a = $(".inkbar .more") || $(".inkbar"), r = a ? a.getBoundingClientRect() : { left: 20, bottom: 70, top: 70, right: 20 };
+  const w = Math.min(340, innerWidth - 16); el.style.width = w + "px";
+  el.style.left = Math.max(8, Math.min(innerWidth - w - 8, r.right - w + 20)) + "px";
+  if (r.top > innerHeight / 2) { el.style.top = ""; el.style.bottom = (innerHeight - r.top + 10) + "px"; } else { el.style.bottom = ""; el.style.top = (r.bottom + 10) + "px"; }
+  $$(".inkbar .more").forEach(b => b.classList.add("on"));
+}
+function closePP(){ S.pp = null; const el = $("#penpanel"); if (el) { el.classList.remove("on"); el.innerHTML = ""; } $$(".inkbar .more").forEach(b => b.classList.remove("on")); }
+function refreshPP(full){
+  if (!S.pp) return;
+  if (full) return openPP(S.pp);
+  const P = Ink.pens[S.pp];
+  $("#pp-prev").innerHTML = ppPreview(S.pp);
+  $$("#penpanel .pp-sw [data-pc]").forEach(b => b.classList.toggle("on", b.dataset.pc === P.c));
+  $("#pp-z").textContent = (P.z || 1).toFixed(1) + "×";
+}
+document.addEventListener("pointerdown", e => { if (S.pp && !e.target.closest("#penpanel, .inkbar")) closePP(); }, true);
 function bottomHtml(){
   return `<nav class="bottom">${[["day", "오늘", "#/", "▦"], ["week", "주간", "#/week", "▤"], ["goals", "목표", "#/goals", "◎"]].map(([k, t, h, i]) => `<a href="${h}" class="${S.view === k ? "on" : ""}"><span>${i}</span>${t}</a>`).join("")}<button data-act="inkpanel" class="${Ink.mode ? "on" : ""}"><span>✍︎</span>필기</button></nav>
   ${S.inkPanel ? `<div class="inkfloat glass">${inkbarHtml()}</div>` : ""}`;
@@ -1087,6 +1141,16 @@ function focusWeek(mon){
 const app = document.getElementById("app");
 document.addEventListener("input", e => {
   const t = e.target;
+  if (t.dataset.pp && S.pp) {
+    const k = S.pp, P = Ink.pens[k];
+    if (t.dataset.pp === "z") { P.z = Number(t.value); Ink.setPen(k, {}); }
+    else {
+      const h = Number($('#penpanel [data-pp="h"]').value), l = Number($("#pp-l").value);
+      $("#pp-l").style.setProperty("--h", h);
+      P.c = hslHex(h, SAT[k], l); Ink.setPen(k, {});   // 끄는 동안엔 최근 색에 쌓지 않아요
+    }
+    refreshPP(); return;
+  }
   if (t.dataset.f && t.dataset.i != null) {
     const row = ensureBlock(S.day, Number(t.dataset.i));
     if (t.dataset.f === "goal_id") return;
@@ -1108,6 +1172,7 @@ document.addEventListener("input", e => {
 });
 document.addEventListener("change", e => {
   const t = e.target;
+  if (t.dataset.pp && S.pp) { if (t.dataset.pp !== "z") Ink.setPen(S.pp, { c: Ink.pens[S.pp].c }); return; }
   if (t.dataset.f === "goal_id") { const row = ensureBlock(S.day, Number(t.dataset.i)); row.goal_id = t.value || null; queue("planner_blocks", row); paintBlocks(); return; }
   if (t.dataset.r === "slot") { const r = S.routines.find(x => x.id === t.dataset.rid); if (r) { r.slot = Number(t.value); queue("planner_routines", r); } return; }
   if (t.dataset.g === "parent_id") { const g = S.goals.find(x => x.id === t.dataset.gid); if (g) { g.parent_id = t.value || null; queue("planner_goals", g); paint(); } return; }
@@ -1139,7 +1204,15 @@ document.addEventListener("click", e => {
   const A = t.dataset;
   if (A.go) { e.preventDefault(); go(A.go); return; }
   if (A.goweek) { location.hash = `#/week?d=${A.goweek}`; return; }
-  if (A.ink) { const [k, c] = A.ink.split(":"); Ink.setTool(c ? { kind: k, color: c } : { kind: k }); return; }
+  if (A.ink) {
+    const k = A.ink;
+    if (k === "eraser") { Ink.setTool({ kind: k }); closePP(); return; }
+    if (Ink.tool.kind === k) { S.pp === k ? closePP() : openPP(k); return; }
+    Ink.setTool({ kind: k }); if (S.pp) openPP(k); return;
+  }
+  if (A.pc) { const k = S.pp || (Ink.tool.kind === "hl" ? "hl" : "pen"); Ink.setPen(k, { c: A.pc }); refreshPP(true); return; }
+  if (A.pb) { Ink.setPen("pen", { b: A.pb }); refreshPP(true); return; }
+  if (A.ppk) { Ink.setTool({ kind: A.ppk }); openPP(A.ppk); return; }
   if (A.tag) { const row = ensureBlock(S.day, Number(A.i)); row.tag = A.tag; queue("planner_blocks", row); paintBlocks(); return; }
   if (A.st) { setStatus(Number(A.i), A.st); return; }
   if (A.tmr) { timerClick(A); return; }
@@ -1166,6 +1239,8 @@ document.addEventListener("click", e => {
     case "theme": setTheme(document.documentElement.dataset.theme === "dark" ? "paper" : "dark"); paint(); break;
     case "inkmode": Ink.setMode(!Ink.mode); if (S.modal === "settings") openModal(settingsHtml()); break;
     case "shield": setShield(!Ink.shield); openModal(settingsHtml()); break;
+    case "penpanel": { const k = Ink.tool.kind === "hl" ? "hl" : "pen"; if (S.pp) closePP(); else { if (Ink.tool.kind === "eraser") Ink.setTool({ kind: "pen" }); openPP(k); } break; }
+    case "pp-x": closePP(); break;
     case "inkhide": Ink.setHidden(!Ink.hidden); break;
     case "inkpanel": S.inkPanel = !S.inkPanel; if (S.inkPanel && !Ink.mode) Ink.setMode(true); else if (!S.inkPanel) Ink.setMode(false); paint(); break;
     case "undo": Ink.undo(); break;

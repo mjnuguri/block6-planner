@@ -12,14 +12,45 @@ const SMOOTH = [
   { smoothing: 0.32, streamline: 0.12, thinning: 0.55, eps: 0.0003 },
   { smoothing: 0.55, streamline: 0.42, thinning: 0.62, eps: 0.0011 },
 ];
+// 펜 종류 (획마다 b로 저장 → 어느 기기에서든 같은 촉감으로 보여요)
+// k: 굵기 배율 · thin: 필압에 따른 굵기 변화 · ts/te: 시작/끝 가늘어짐(굵기의 몇 배 길이)
+export const BRUSHES = {
+  ball:     { name: "볼펜",   icon: "🖊︎", k: 1,    thin: 0.08, ts: 0,   te: 0.4 },
+  fountain: { name: "만년필", icon: "✒︎", k: 1.4,  thin: 0.85, ts: 0.5, te: 4 },
+  brush:    { name: "붓",     icon: "🖌︎", k: 2.4,  thin: 0.92, ts: 5,   te: 7, ease: t => Math.sin(t * Math.PI / 2) },
+  pencil:   { name: "연필",   icon: "✏︎", k: 0.8,  thin: 0.25, ts: 0.5, te: 1.2 },
+};
+// 색: 토큰(k b r y m p — 테마에 맞춰 바뀜) 또는 #rrggbb
+export const TOKEN_HEX = { k: "#1d1d1f", b: "#1f5fd1", r: "#d3302f", y: "#ffd21f", m: "#39d9ae", p: "#ff6fae" };
+const HEX = /^#[0-9a-f]{6}$/i;
+const hexRgb = h => [1, 3, 5].map(i => parseInt(h.slice(i, i + 2), 16));
+const lum = h => { const [r, g, b] = hexRgb(h).map(v => { v /= 255; return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4; }); return 0.2126 * r + 0.7152 * g + 0.0722 * b; };
+const mixHex = (a, b, t) => "#" + hexRgb(a).map((v, i) => Math.round(v + (hexRgb(b)[i] - v) * t).toString(16).padStart(2, "0")).join("");
+// 다크 모드에서 아주 어두운 색은 밝혀서 보여줘요 (저장값은 그대로)
+export function fillOf(c){
+  if (!HEX.test(c || "")) return "";
+  return document.documentElement.dataset.theme === "dark" && lum(c) < 0.06 ? mixHex(c, "#ffffff", 0.55) : c;
+}
+export const colorCss = (c, kind) => HEX.test(c || "") ? c : TOKEN_HEX[c] ? `var(--${["y", "m", "p"].includes(c) ? "hl" : "ink"}-${c})` : "var(--ink-k)";
+const clsOf = s => `${s.t === "hl" ? "hl" : "pen"}${s.b === "pencil" ? " pencil" : ""}${HEX.test(s.c || "") ? "" : ` c-${s.c}`}`;
+export function strokeSvg(s, ar){ const f = fillOf(s.c); return `<path data-id="${s.id}" class="${clsOf(s)}"${f ? ` style="fill:${f}"` : ""} d="${pathOf(s, ar)}"/>`; }
 const rid = () => Math.random().toString(36).slice(2, 10);
 const r4 = n => Math.round(n * 10000) / 10000;
 
 export const Ink = {
   shield: false,
   smooth: (() => { try { const v = localStorage.getItem("b6:smooth"); return v == null ? 1 : Math.max(0, Math.min(2, Number(v) || 0)); } catch (e) { return 1; } })(),
-  setSmooth(v) { this.smooth = v; try { localStorage.setItem("b6:smooth", String(v)); } catch (e) {} this.emit(); },        // 아이패드 Scribble 막기
-  tool: { kind: "pen", color: "k" },   // kind: pen | hl | eraser · color: 색 토큰 (k 검정, b 파랑, r 빨강, y 노랑, m 민트, p 핑크)
+  setSmooth(v) { this.smooth = v; try { localStorage.setItem("b6:smooth", String(v)); } catch (e) {} this.emit(); },
+  tool: { kind: "pen" },   // kind: pen | hl | eraser
+  // 도구별 설정: b 펜 종류 · c 색(토큰 또는 #hex) · z 굵기 배율 · recent 최근 색
+  pens: (() => { const d = { pen: { b: "ball", c: "k", z: 1, recent: ["k", "b", "r"] }, hl: { c: "y", z: 1, recent: ["y", "m", "p"] } };
+    try { const v = JSON.parse(localStorage.getItem("b6:pens") || "null"); if (v && v.pen && v.hl) return { pen: { ...d.pen, ...v.pen }, hl: { ...d.hl, ...v.hl } }; } catch (e) {} return d; })(),
+  setPen(kind, patch) {
+    const P = this.pens[kind]; Object.assign(P, patch);
+    if (patch.c) P.recent = [patch.c, ...P.recent.filter(x => x !== patch.c)].slice(0, 5);
+    try { localStorage.setItem("b6:pens", JSON.stringify(this.pens)); } catch (e) {}
+    this.tool.kind = kind; this.emit();
+  },
   mode: false,          // 마우스·손가락으로도 필기
   hidden: false,
   last: null,           // 마지막으로 쓴 필기면 (실행 취소 대상)
@@ -79,11 +110,12 @@ function pathOf(s, ar) {
   const H = R / ar;
   const pts = s.p.map(q => [q[0] * R, q[1] * H, q[2] ?? 0.5]);
   const hl = s.t === "hl", sm = SMOOTH[s.sm ?? 2] || SMOOTH[2];   // sm 없는 예전 획은 예전 모양 그대로
+  const B = !hl && BRUSHES[s.b], size = (s.w || PENS[s.t || "pen"].w) * R * (B ? B.k : 1);
   const outline = getStroke(pts, {
-    size: (s.w || PENS[s.t || "pen"].w) * R,
-    thinning: hl ? 0 : sm.thinning, smoothing: hl ? 0.5 : sm.smoothing, streamline: hl ? 0.6 : sm.streamline,
-    simulatePressure: !s.pr, last: true,
-    start: { cap: true }, end: { cap: true },
+    size,
+    thinning: hl ? 0 : B ? B.thin : sm.thinning, smoothing: hl ? 0.5 : sm.smoothing, streamline: hl ? 0.6 : sm.streamline,
+    easing: B && B.ease, simulatePressure: !s.pr, last: true,
+    start: { cap: true, taper: B ? B.ts * size : 0 }, end: { cap: true, taper: B ? B.te * size : 0 },
   });
   if (!outline.length) return "";
   const d = outline.reduce((acc, [x0, y0], i, a) => { const [x1, y1] = a[(i + 1) % a.length]; acc.push(x0.toFixed(1), y0.toFixed(1), ((x0 + x1) / 2).toFixed(1), ((y0 + y1) / 2).toFixed(1)); return acc; }, ["M", ...outline[0].map(n => n.toFixed(1)), "Q"]);
@@ -105,7 +137,7 @@ export function attach(el, { key, doc, ar, onChange }) {
 
   const draw = () => {
     el.classList.toggle("has-ink", D.strokes.length > 0);
-    svg.innerHTML = D.strokes.map(s => `<path data-id="${s.id}" class="${s.t === "hl" ? "hl" : "pen"} c-${s.c}" d="${pathOf(s, ar)}"/>`).join("");
+    svg.innerHTML = D.strokes.map(s => strokeSvg(s, ar)).join("");
   };
   draw();
 
@@ -141,9 +173,11 @@ export function attach(el, { key, doc, ar, onChange }) {
     if (Ink.tool.kind === "eraser") { erasing = []; eraseAt(x, y); return; }
     const t = Ink.tool.kind === "hl" ? "hl" : "pen";
     const pr = e.pointerType === "pen" && e.pressure > 0;
-    cur = { id: rid(), t, c: Ink.tool.color, w: PENS[t].w, pr: pr ? 1 : 0, sm: Ink.smooth, p: [[r4(x), r4(y), r4(pr ? e.pressure : 0.5)]] };
+    const P = Ink.pens[t];
+    cur = { id: rid(), t, c: P.c, w: Math.round(PENS[t].w * (P.z || 1) * 1e5) / 1e5, pr: pr ? 1 : 0, sm: Ink.smooth, p: [[r4(x), r4(y), r4(pr ? e.pressure : 0.5)]] };
+    if (t === "pen") cur.b = P.b;
     curPath = document.createElementNS("http://www.w3.org/2000/svg", "path");
-    curPath.setAttribute("class", `${t === "hl" ? "hl" : "pen"} c-${cur.c}`);
+    curPath.setAttribute("class", clsOf(cur)); const f = fillOf(cur.c); if (f) curPath.style.fill = f;
     svg.appendChild(curPath);
   };
   const move = e => {
