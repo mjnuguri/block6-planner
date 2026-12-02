@@ -6,11 +6,19 @@ import { getStroke } from "./vendor/perfect-freehand.mjs";
 
 const R = 1000;                        // 그릴 때 쓰는 기준 폭 (viewBox)
 const PENS = { pen: { w: 0.0042 }, hl: { w: 0.022 } };
+// 손글씨 보정 강도: 0 끄기(펜 끝 그대로) · 1 약하게(기본) · 2 강하게(예전 값)
+const SMOOTH = [
+  { smoothing: 0.18, streamline: 0.02, thinning: 0.5, eps: 0 },
+  { smoothing: 0.32, streamline: 0.12, thinning: 0.55, eps: 0.0003 },
+  { smoothing: 0.55, streamline: 0.42, thinning: 0.62, eps: 0.0011 },
+];
 const rid = () => Math.random().toString(36).slice(2, 10);
 const r4 = n => Math.round(n * 10000) / 10000;
 
 export const Ink = {
-  shield: false,        // 아이패드 Scribble 막기
+  shield: false,
+  smooth: (() => { try { const v = localStorage.getItem("b6:smooth"); return v == null ? 1 : Math.max(0, Math.min(2, Number(v) || 0)); } catch (e) { return 1; } })(),
+  setSmooth(v) { this.smooth = v; try { localStorage.setItem("b6:smooth", String(v)); } catch (e) {} this.emit(); },        // 아이패드 Scribble 막기
   tool: { kind: "pen", color: "k" },   // kind: pen | hl | eraser · color: 색 토큰 (k 검정, b 파랑, r 빨강, y 노랑, m 민트, p 핑크)
   mode: false,          // 마우스·손가락으로도 필기
   hidden: false,
@@ -70,10 +78,10 @@ export function simplify(p, ar, eps = 0.0011){
 function pathOf(s, ar) {
   const H = R / ar;
   const pts = s.p.map(q => [q[0] * R, q[1] * H, q[2] ?? 0.5]);
-  const hl = s.t === "hl";
+  const hl = s.t === "hl", sm = SMOOTH[s.sm ?? 2] || SMOOTH[2];   // sm 없는 예전 획은 예전 모양 그대로
   const outline = getStroke(pts, {
     size: (s.w || PENS[s.t || "pen"].w) * R,
-    thinning: hl ? 0 : 0.62, smoothing: 0.55, streamline: hl ? 0.6 : 0.42,
+    thinning: hl ? 0 : sm.thinning, smoothing: hl ? 0.5 : sm.smoothing, streamline: hl ? 0.6 : sm.streamline,
     simulatePressure: !s.pr, last: true,
     start: { cap: true }, end: { cap: true },
   });
@@ -133,7 +141,7 @@ export function attach(el, { key, doc, ar, onChange }) {
     if (Ink.tool.kind === "eraser") { erasing = []; eraseAt(x, y); return; }
     const t = Ink.tool.kind === "hl" ? "hl" : "pen";
     const pr = e.pointerType === "pen" && e.pressure > 0;
-    cur = { id: rid(), t, c: Ink.tool.color, w: PENS[t].w, pr: pr ? 1 : 0, p: [[r4(x), r4(y), r4(pr ? e.pressure : 0.5)]] };
+    cur = { id: rid(), t, c: Ink.tool.color, w: PENS[t].w, pr: pr ? 1 : 0, sm: Ink.smooth, p: [[r4(x), r4(y), r4(pr ? e.pressure : 0.5)]] };
     curPath = document.createElementNS("http://www.w3.org/2000/svg", "path");
     curPath.setAttribute("class", `${t === "hl" ? "hl" : "pen"} c-${cur.c}`);
     svg.appendChild(curPath);
@@ -148,7 +156,7 @@ export function attach(el, { key, doc, ar, onChange }) {
       if (erasing) { eraseAt(x, y); continue; }
       if (!cur) continue;
       const l = cur.p[cur.p.length - 1];
-      if (Math.abs(l[0] - x) < 0.0008 && Math.abs(l[1] - y) < 0.0008) continue;
+      if (Math.abs(l[0] - x) < 0.0002 && Math.abs(l[1] - y) < 0.0002) continue;
       cur.p.push([r4(x), r4(y), r4(cur.pr ? (ev.pressure || 0.5) : 0.5)]);
     }
     if (cur) curPath.setAttribute("d", pathOf(cur, ar));
@@ -161,7 +169,7 @@ export function attach(el, { key, doc, ar, onChange }) {
     if (!cur) return;
     const s = cur; cur = null; curPath = null;
     if (s.p.length === 1) s.p.push([r4(s.p[0][0] + 0.001), s.p[0][1], s.p[0][2]]);   // 점 찍기
-    else s.p = simplify(s.p, ar);
+    else if (SMOOTH[s.sm].eps) s.p = simplify(s.p, ar, SMOOTH[s.sm].eps);
     D.strokes.push(s); draw(); commit({ type: "add", strokes: [s] });
   };
 
