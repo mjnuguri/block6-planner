@@ -579,7 +579,7 @@ function timerBtn(b, i){
 }
 function pvaHtml(b){
   const a = actualSec(b), p = planMin(b) * 60, r = p ? a / p : 0;
-  return `<span>⏱ 실제 <b class="num">${fmtDur(a)}</b>${p ? ` / 계획 ${fmtDur(p)}` : ""}${pomoRounds(b) ? ` · 🍅×${pomoRounds(b)}` : ""}</span>${p ? `<span class="meter${r > 1.15 ? " over" : ""}"><i style="width:${Math.min(100, r * 100)}%"></i></span>` : ""}${openSess(b) ? "" : sess(b).length ? `<button class="chip" data-act="focus" data-id="${b.id}">집중 화면</button>` : ""}`;
+  return `<span>⏱ 실제 <b class="num">${fmtDur(a)}</b>${p ? ` / 계획 ${fmtDur(p)}` : ""}${pomoRounds(b) ? ` · 🍅×${pomoRounds(b)}` : ""}${focTxt(focOf([b]).avg)}</span>${p ? `<span class="meter${r > 1.15 ? " over" : ""}"><i style="width:${Math.min(100, r * 100)}%"></i></span>` : ""}${openSess(b) ? "" : sess(b).length ? `<button class="chip" data-act="focus" data-id="${b.id}">집중 화면</button>` : ""}`;
 }
 function blocksHtml(){
   return PERIODS.map(([p, ic], k) => `<section class="period"><h3><span>${ic}</span>${p}</h3><div class="pair">${blockHtml(k * 2)}${blockHtml(k * 2 + 1)}</div></section>`).join("");
@@ -689,7 +689,7 @@ function monthSideHtml(first){
     ${M.top.length ? M.top.map(t => `<div class="mk-r"><span class="mk-n">${esc(t.k)}</span><span class="mk-b"><i style="width:${t.min / tmax * 100}%"></i></span><small class="num">${fmtH(t.min) || "0m"} · ${t.done}/${t.n}</small></div>`).join("") : `<p class="note">블럭 타이머로 공부 시간을 재면 여기에 모여요.</p>`}
   </section>
   <section class="card"><h3>언제 공부가 잘 되나</h3>
-    ${PERIODS.map(([p, ic], k) => `<div class="mk-r"><span class="mk-n">${ic} ${p}</span><span class="mk-b"><i style="width:${M.per[k] / pmax * 100}%"></i></span><small class="num">${fmtH(M.per[k]) || "—"}</small></div>`).join("")}
+    ${PERIODS.map(([p, ic], k) => `<div class="mk-r"><span class="mk-n">${ic} ${p}</span><span class="mk-b"><i style="width:${M.per[k] / pmax * 100}%"></i></span><small class="num">${fmtH(M.per[k]) || "—"}${focTxt(focRange(first, addD(first, M.n - 1)).per[k])}</small></div>`).join("")}
     <h4>주별 집중 시간</h4>
     <div class="mw">${M.weeks.map(w => `<a href="#/week?d=${w.m}" class="mw-c"><span class="bar"><em style="height:${w.t / wmax * 100}%"></em></span><small>${pd(w.m).getMonth() + 1}/${pd(w.m).getDate()}</small><b class="num">${fmtH(w.t) || "·"}</b></a>`).join("")}</div>
   </section>
@@ -1120,7 +1120,7 @@ const tickText = b => { const o = openSess(b); return o && o.m === "pomo" ? fmtC
 const nowIsoT = () => new Date(Date.now()).toISOString();
 
 function endDist(b, at){ const x = openDist(b); if (!x) return false; x.e = at || nowIsoT(); b.distractions = dists(b).slice(-120); return true; }
-function stopSess(b, at){ const o = openSess(b); if (!o) return; o.e = at || nowIsoT(); endDist(b, o.e); b.sessions = sess(b).slice(-60); queue("planner_blocks", b); }
+function stopSess(b, at, quiet){ const o = openSess(b); if (!o) return; o.e = at || nowIsoT(); endDist(b, o.e); if (!quiet) askRate(b, o); b.sessions = sess(b).slice(-60); queue("planner_blocks", b); }
 function startTimer(b, mode){
   if (!b.keyword.trim()) { toast("먼저 행동 키워드를 적어 주세요"); return; }
   allRunning().forEach(x => { if (x !== b) stopSess(x); });   // 한 번에 하나만
@@ -1142,7 +1142,7 @@ function togglePomo(b){
   const o = openSess(b);
   if (!o) { const m = LS.get("b6:tmode", "free") === "pomo" ? "free" : "pomo"; LS.set("b6:tmode", m); toast(m === "pomo" ? "🍅 뽀모도로(25분 집중 · 5분 휴식)로 시작해요" : "자유 타이머로 시작해요"); paintFocus(); return; }
   if (o.m === "pomo") { o.m = "free"; queue("planner_blocks", b); LS.set("b6:tmode", "free"); }
-  else { stopSess(b); b.sessions.push({ s: nowIsoT(), e: null, m: "pomo" }); queue("planner_blocks", b); LS.set("b6:tmode", "pomo"); }
+  else { stopSess(b, null, true); b.sessions.push({ s: nowIsoT(), e: null, m: "pomo" }); queue("planner_blocks", b); LS.set("b6:tmode", "pomo"); }
   timerChanged();
 }
 function timerChanged(){ if (S.view === "day") paintBlocks(); refreshHud(); paintFocus(); paintNet(); tick(true); }
@@ -1169,7 +1169,7 @@ function tick(force){
   run.forEach(b => {
     const o = openSess(b);
     if (o.m === "pomo" && secOf(o) >= POMO) {
-      o.e = new Date(Date.parse(o.s) + POMO * 1000).toISOString(); endDist(b, o.e); queue("planner_blocks", b);
+      o.e = new Date(Date.parse(o.s) + POMO * 1000).toISOString(); endDist(b, o.e); queue("planner_blocks", b); askRate(b, o);
       S.brk = { until: Date.now() + BRK * 1000, id: b.id };
       chime(); notifyLocal("🍅 25분 집중 끝!", "5분 쉬고 다음 라운드를 시작해요");
       timerChanged();
@@ -1356,6 +1356,7 @@ function weekPayload(mon){
   if (subjects.length) goals.push(...subjects.map(x => ({ title: `과목 ${x.name}${x.exam ? ` · 시험 ${x.exam}` : ""}${x.progress ? ` · 진도 ${x.progress}` : ""}`, target: Math.round(x.weeklyTargetMin / 60), used: Math.round(x.weekMin / 60), done: Math.round(x.weekMin / 60) })));
   return { mode: "planner_week", week: mon, days, goals,
     recall: recallWeek(mon),
+    focus: (() => { const F = focRange(mon, addD(mon, 6)); return F.n ? { avg: +F.avg.toFixed(1), am: F.per[0] && +F.per[0].toFixed(1), pm: F.per[1] && +F.per[1].toFixed(1), ev: F.per[2] && +F.per[2].toFixed(1), rated: F.n, subjects: [...F.subj].map(([id, v]) => `${(S.subjects.find(x => x.id === id) || {}).name || "?"} ${v.toFixed(1)}`) } : null; })(),
     net: (() => { const n = netWeek(mon); return { netMin: Math.round(n.net / 60), seatMin: Math.round(n.seat / 60), netRate: n.seat ? Math.round(n.net / n.seat * 100) : null, distractions: n.n, distractMin: Math.round(n.dsec / 60), reasons: n.top.map(([k, v]) => `${DIST[k] || k} ${v.n}회 ${Math.round(v.s / 60)}분`) }; })(),
     stats: { done: w.done, planned: w.planned, core: w.core, coreDone: w.coreDone, moved: w.moved,
       focusMin: Math.round(per.reduce((t, x) => t + x.act, 0) / 60), planMin: Math.round(per.reduce((t, x) => t + x.plan, 0) / 60), am: slotRate(0), pm: slotRate(1), ev: slotRate(2) } };
@@ -1713,6 +1714,7 @@ function netDayHtml(){
     <div class="net-bar" title="순공 · 딴짓 · 쉬는 시간"><i style="width:${(N.net / Math.max(1, N.seat) * 100).toFixed(1)}%"></i><em style="width:${(N.dsec / Math.max(1, N.seat) * 100).toFixed(1)}%"></em></div>
     <small class="net-lg"><i></i>순공 <em></em>딴짓 <u></u>쉬는 시간·자리 비움</small>
     ${top.length ? `<div class="dwhy">${top.map(([k, v]) => `<span class="chip">${DIST[k] || k} ${v.n}회${v.s >= 60 ? ` · ${fmtH(v.s / 60)}` : ""}</span>`).join("")}</div>` : ""}
+    ${focDayHtml(S.day)}
     ${N.list.length ? `<details class="dlog"><summary>딴짓 기록 ${N.list.length}개</summary>${N.list.map(x => `<div><span class="num">${hhmm(x.s)}</span><b>${DIST[x.k] || x.k}</b><span>${x.e ? fmtSec(secOf(x)) : "진행 중"}</span><small>${esc(x.kw)}</small></div>`).join("")}</details>` : ""}
   </section>`;
 }
@@ -1726,7 +1728,62 @@ function netWeekHtml(mon){
   const W = netWeek(mon);
   if (!W.seat) return "";
   return `<h4>⏱ 순공</h4><div class="kpis rcw"><div><b>${fmtH(W.net / 60) || "0m"}</b><small>순공 · 앉은 ${fmtH(W.seat / 60)}</small></div><div><b>${Math.round(W.net / W.seat * 100)}%</b><small>순공률</small></div><div><b>${W.n}회</b><small>딴짓 ${fmtH(W.dsec / 60) || "0m"}</small></div></div>
+    ${focWeekHtml(mon)}
     ${W.top.length ? `<p class="note">자주 새는 곳: ${W.top.map(([k, v]) => `${DIST[k] || k} ${v.n}회`).join(" · ")}</p>` : ""}`;
+}
+
+// ---------- 집중 자가평가 ----------
+// 타이머가 끝날 때(3분 이상) 방금 집중이 어땠는지 1~5로 남겨요. 세션 기록(sessions[].f)에 저장돼요.
+const FOC = [["😵", "엉망"], ["😕", "산만"], ["😐", "보통"], ["🙂", "좋음"], ["🔥", "몰입"]];
+const focEmoji = v => FOC[Math.max(0, Math.min(4, Math.round(v) - 1))][0];
+const focTxt = v => v ? ` · ${focEmoji(v)} ${v.toFixed(1)}` : "";
+function askRate(b, o){
+  if (!o || o.f || secOf(o) < 180) return;
+  S.rate = { id: b.id, s: o.s }; setTimeout(paintRate, 0);
+}
+function rateHtml(){
+  const r = S.rate; if (!r) return "";
+  const b = findById(r.id), o = b && sess(b).find(x => x.s === r.s); if (!o || !o.e) return "";
+  return `<div class="rate"><div class="rate-h"><b>방금 ${fmtDur(secOf(o))} 집중은 어땠나요?</b><small>${esc(b.keyword)}</small><button class="ib" data-rate="skip" aria-label="건너뛰기">×</button></div>
+    <div class="rate-b">${FOC.map(([e, t], i) => `<button data-rate="${i + 1}" data-id="${b.id}" data-s="${esc(o.s)}"><span>${e}</span><small>${t}</small></button>`).join("")}</div></div>`;
+}
+function paintRate(){
+  let el = $("#rate"); if (!el) { el = document.createElement("div"); el.id = "rate"; document.body.appendChild(el); }
+  el.innerHTML = rateHtml();
+}
+function setRate(id, s0, n){
+  const b = findById(id), o = b && sess(b).find(x => x.s === s0); if (!o) return;
+  o.f = o.f === n ? undefined : n; queue("planner_blocks", b);
+  if (S.rate && S.rate.s === s0) S.rate = null;
+  paintRate(); paintNet(); if (S.view === "day") paintBlocks();
+}
+// 평가한 세션만 시간 가중 평균
+function focOf(blocks){
+  let w = 0, t = 0, n = 0;
+  blocks.forEach(b => sess(b).forEach(x => { if (x.f && x.e) { const sec = Math.max(60, secOf(x)); w += sec; t += sec * x.f; n++; } }));
+  return { avg: w ? t / w : 0, n };
+}
+function focRange(from, to){
+  const per = [[], [], []], bySj = new Map(), all = [];
+  for (let d = from; d <= to; d = addD(d, 1)) (S.blocks[d] || []).forEach(b => { if (!b) return; all.push(b); per[Math.floor(b.slot / 2)].push(b); if (b.subject_id) { if (!bySj.has(b.subject_id)) bySj.set(b.subject_id, []); bySj.get(b.subject_id).push(b); } });
+  const A = focOf(all), subj = new Map();
+  bySj.forEach((v, k) => { const f = focOf(v); if (f.n) subj.set(k, f.avg); });
+  return { avg: A.avg, n: A.n, per: per.map(x => focOf(x).avg), subj };
+}
+function focDayHtml(d){
+  const list = []; (S.blocks[d] || []).forEach(b => b && sess(b).forEach(x => { if (x.e && secOf(x) >= 60) list.push({ b, x }); }));
+  if (!list.length) return "";
+  list.sort((a, c) => a.x.s < c.x.s ? -1 : 1);
+  const F = focRange(d, d), un = list.filter(r => !r.x.f).length;
+  const best = F.per.map((v, k) => [v, k]).filter(([v]) => v).sort((a, c) => c[0] - a[0])[0];
+  return `<div class="foc-l">${F.n ? `<b>${focEmoji(F.avg)} 집중도 ${F.avg.toFixed(1)}</b><span>${PERIODS.map(([p], k) => F.per[k] ? `${p} ${F.per[k].toFixed(1)}` : "").filter(Boolean).join(" · ")}</span>${best && F.n > 1 ? `<em>${PERIODS[best[1]][0]}에 가장 잘 됐어요</em>` : ""}` : `<span>세션을 평가하면 언제 집중이 잘 되는지 알려드려요</span>`}</div>
+    <details class="dlog slog"${un ? " open" : ""}><summary>집중 세션 ${list.length}개${un ? ` · 평가 안 한 것 ${un}개` : ""}</summary>${list.map(({ b, x }) => `<div><span class="num">${hhmm(Date.parse(x.s))}</span><b>${esc(b.keyword)}</b><span>${fmtSec(secOf(x))}</span><span class="rate-s">${FOC.map(([e], i) => `<button class="${x.f === i + 1 ? "on" : ""}" data-rate="${i + 1}" data-id="${b.id}" data-s="${esc(x.s)}" title="${FOC[i][1]}">${e}</button>`).join("")}</span></div>`).join("")}</details>`;
+}
+function focWeekHtml(mon){
+  const F = focRange(mon, addD(mon, 6)); if (!F.n) return "";
+  const best = F.per.map((v, k) => [v, k]).filter(([v]) => v).sort((a, c) => c[0] - a[0])[0];
+  const sj = [...F.subj].map(([id, v]) => [S.subjects.find(x => x.id === id), v]).filter(([x]) => x).sort((a, c) => c[1] - a[1]);
+  return `<p class="note">${focEmoji(F.avg)} 집중도 <b>${F.avg.toFixed(1)}</b>/5 (${F.n}세션)${best ? ` · ${PERIODS[best[1]][0]}에 가장 잘 돼요 (${best[0].toFixed(1)})` : ""}${sj.length ? ` · ${sj.map(([x, v]) => `${esc(x.name)} ${v.toFixed(1)}`).join(", ")}` : ""}</p>`;
 }
 
 // ---------- 이벤트 ----------
@@ -1839,6 +1896,10 @@ document.addEventListener("click", e => {
   if (A.tag) { const row = ensureBlock(S.day, Number(A.i)); row.tag = A.tag; queue("planner_blocks", row); paintBlocks(); return; }
   if (A.st) { setStatus(Number(A.i), A.st); return; }
   if (A.tmr) { timerClick(A); return; }
+  if (A.rate) {
+    if (A.rate === "skip") { S.rate = null; paintRate(); return; }
+    setRate(A.id, A.s, Number(A.rate)); return;
+  }
   if (A.dist) {
     if (A.dist === "cancel") { S.distPick = false; paintFocus(); return; }
     const b = findById(A.id); if (!b) return;

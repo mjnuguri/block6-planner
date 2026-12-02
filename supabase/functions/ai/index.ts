@@ -817,18 +817,18 @@ async function plannerWeek(key: string, body: any) {
   });
   // deno-lint-ignore no-explicit-any
   const goals = (Array.isArray(body.goals) ? body.goals : []).slice(0, 12).map((g: any) => `- ${clip(g.title, 60)}: 목표 ${Number(g.target) || 0}블럭 · 배정 ${Number(g.used) || 0} · 완료 ${Number(g.done) || 0}`);
-  const st = body.stats || {}, net = body.net || null, rc = body.recall || null;
+  const st = body.stats || {}, net = body.net || null, rc = body.recall || null, fo = body.focus || null;
   const prompt = `너는 "Block 6" 플래너(하루를 6개의 큰 행동 블럭으로 나눔)의 주간 회고 코치야. 아래 한 주 기록을 보고 PDCA 관점에서 회고를 써.
 규칙:
 - 기록에 있는 사실만 근거로 써. 숫자·요일·블럭 이름을 구체적으로 짚어 (예: "오후 블럭 완료율이 30%로 가장 낮아요").
 - 비난하지 말고 따뜻하지만 솔직하게. 친절한 해요체, 문장은 짧게.
 - 기록이 적으면 적은 대로 솔직히 말하고, 다음 주에 기록을 늘리는 방법을 제안해.
 - 다음 주 제안은 실제로 블럭에 넣을 수 있게 행동형 키워드(12자 안팎)로.
-- 이 플래너는 공부 효율이 목적이야. 순공률·딴짓 이유·복습 기억률이 있으면 꼭 짚고 개선책을 줘.
+- 이 플래너는 공부 효율이 목적이야. 순공률·딴짓 이유·집중 자가평가(시간대·과목별)·복습 기억률이 있으면 꼭 짚고 개선책을 줘.
 [주간 요약] ${clip(body.week, 10)} 주 · 블럭 완료 ${Number(st.done) || 0}/${Number(st.planned) || 0} · 코어 ${Number(st.coreDone) || 0}/${Number(st.core) || 0} · 내일로 미룸 ${Number(st.moved) || 0} · 집중 ${Number(st.focusMin) || 0}분(계획 ${Number(st.planMin) || 0}분)
 [시간대별] 오전 ${clip(st.am, 30)} · 오후 ${clip(st.pm, 30)} · 저녁 ${clip(st.ev, 30)}
 ${net && net.seatMin ? `[순공] 순공 ${Number(net.netMin) || 0}분 · 앉은 시간 ${Number(net.seatMin) || 0}분 · 순공률 ${net.netRate ?? "?"}% · 딴짓 ${Number(net.distractions) || 0}회 ${Number(net.distractMin) || 0}분${Array.isArray(net.reasons) && net.reasons.length ? ` (${net.reasons.slice(0, 4).map((x: unknown) => clip(x, 30)).join(", ")})` : ""}
-` : ""}${rc && (rc.reviews || rc.added) ? `[간격 복습] 복습 ${Number(rc.reviews) || 0}회 · 기억남 ${Number(rc.good) || 0} · 흐릿 ${Number(rc.hard) || 0} · 까먹음 ${Number(rc.again) || 0} · 새로 등록 ${Number(rc.added) || 0} · 대기 ${Number(rc.waiting) || 0}
+` : ""}${fo && fo.rated ? `[집중 자가평가 1~5] 평균 ${Number(fo.avg) || "?"} (${Number(fo.rated) || 0}세션) · 오전 ${fo.am ?? "-"} · 오후 ${fo.pm ?? "-"} · 저녁 ${fo.ev ?? "-"}${Array.isArray(fo.subjects) && fo.subjects.length ? ` · 과목별 ${fo.subjects.slice(0, 6).map((x: unknown) => clip(x, 24)).join(", ")}` : ""}\n` : ""}${rc && (rc.reviews || rc.added) ? `[간격 복습] 복습 ${Number(rc.reviews) || 0}회 · 기억남 ${Number(rc.good) || 0} · 흐릿 ${Number(rc.hard) || 0} · 까먹음 ${Number(rc.again) || 0} · 새로 등록 ${Number(rc.added) || 0} · 대기 ${Number(rc.waiting) || 0}
 ` : ""}[주간 목표]
 ${goals.join("\n") || "없음"}
 [날짜별 기록]
