@@ -298,3 +298,35 @@ begin
     alter publication supabase_realtime add table public.planner_subjects;
   end if;
 end $$;
+
+-- ---------- 간격 반복 복습 ----------
+-- 공부한 내용을 1 · 3 · 7 · 14 · 30 · 60일 뒤에 다시 떠올려요. stage = 지금 몇 번째 간격인지.
+create table if not exists public.planner_recalls (
+  id          uuid primary key default gen_random_uuid(),
+  user_id     uuid not null default auth.uid() references auth.users(id) on delete cascade,
+  subject_id  uuid references public.planner_subjects(id) on delete set null,
+  block_id    uuid,                                   -- 등록한 블럭 (블럭이 지워져도 복습은 남아요)
+  title       text not null default '',
+  note        text not null default '',
+  src_day     date not null default current_date,
+  stage       int  not null default 0,
+  due         date not null default current_date + 1,
+  done        boolean not null default false,          -- 마지막 간격까지 끝냄
+  history     jsonb not null default '[]'::jsonb,      -- [{ "d": 날짜, "r": "good"|"hard"|"again" }]
+  created_at  timestamptz not null default now(),
+  updated_at  timestamptz not null default now()
+);
+create index if not exists planner_recalls_due on public.planner_recalls(user_id, done, due);
+drop trigger if exists trg_planner_recalls_touch on public.planner_recalls;
+create trigger trg_planner_recalls_touch before update on public.planner_recalls for each row execute function public.touch_updated_at();
+
+do $$
+begin
+  alter table public.planner_recalls enable row level security;
+  drop policy if exists "own rows" on public.planner_recalls;
+  create policy "own rows" on public.planner_recalls for all to authenticated using (auth.uid() = user_id) with check (auth.uid() = user_id);
+  grant select, insert, update, delete on public.planner_recalls to authenticated;
+  if not exists (select 1 from pg_publication_tables where pubname = 'supabase_realtime' and schemaname = 'public' and tablename = 'planner_recalls') then
+    alter publication supabase_realtime add table public.planner_recalls;
+  end if;
+end $$;

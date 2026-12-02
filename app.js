@@ -38,6 +38,7 @@ const S = {
   goals: [],
   routines: [],
   subjects: [],        // 과목 · 시험
+  recalls: [],         // 간격 반복 복습
   months: new Set(),   // 불러온 달 'YYYY-MM'
   goalYear: new Date().getMonth() >= 10 ? new Date().getFullYear() + 1 : new Date().getFullYear(),
   goalMonth: null,
@@ -77,6 +78,7 @@ function ingest(table, row){
   } else if (table === "planner_days") S.days[row.day] = row;
   else if (table === "planner_goals") { const i = S.goals.findIndex(g => g.id === row.id); if (i >= 0) S.goals[i] = row; else S.goals.push(row); }
   else if (table === "planner_routines") { const i = S.routines.findIndex(g => g.id === row.id); if (i >= 0) S.routines[i] = row; else S.routines.push(row); }
+  else if (table === "planner_recalls") { const i = S.recalls.findIndex(g => g.id === row.id); if (i >= 0) S.recalls[i] = row; else S.recalls.push(row); }
   else if (table === "planner_subjects") { const i = S.subjects.findIndex(g => g.id === row.id); if (i >= 0) S.subjects[i] = row; else S.subjects.push(row); }
 }
 
@@ -89,9 +91,10 @@ const DATA_F = {
   planner_days: ["focus", "inbox", "note_text", "review", "mood", "planned_at", "reviewed_at", "seeded"],
   planner_goals: ["level", "period", "parent_id", "title", "color", "target", "done", "sort"],
   planner_routines: ["keyword", "detail", "tag", "slot", "dows", "time_hint", "active", "sort"],
+  planner_recalls: ["subject_id", "block_id", "title", "note", "src_day", "stage", "due", "done", "history"],
   planner_subjects: ["name", "color", "weekly_goal_min", "exam_name", "exam_date", "total_units", "unit_label", "done_units", "review_days", "active", "sort"],
 };
-const INK_F = { planner_blocks: ["ink"], planner_days: ["ink", "note_ink", "month_ink"], planner_goals: [], planner_routines: [], planner_subjects: [] };
+const INK_F = { planner_blocks: ["ink"], planner_days: ["ink", "note_ink", "month_ink"], planner_goals: [], planner_routines: [], planner_subjects: [], planner_recalls: [] };
 const BASE = {};
 const kOf = (table, row) => `${table}|${table === "planner_days" ? row.day : row.id}`;
 const clone = o => o === undefined ? undefined : JSON.parse(JSON.stringify(o));
@@ -125,6 +128,7 @@ function localOf(table, k, fallback){
   if (table === "planner_goals") return S.goals.find(g => g.id === id) || fallback;
   if (table === "planner_routines") return S.routines.find(g => g.id === id) || fallback;
   if (table === "planner_subjects") return S.subjects.find(g => g.id === id) || fallback;
+  if (table === "planner_recalls") return S.recalls.find(g => g.id === id) || fallback;
   for (const a of Object.values(S.blocks)) for (const b of a) if (b && b.id === id) return b;
   return fallback;
 }
@@ -144,7 +148,7 @@ function ingestServer(table, r){
 
 // 이 기기에서만 쓰는 모드 (로그인 없이)
 const LOCAL = {
-  db: () => { const d = LS.get("b6:local", { blocks: {}, days: {}, goals: {} }); d.routines = d.routines || {}; d.subjects = d.subjects || {}; return d; },
+  db: () => { const d = LS.get("b6:local", { blocks: {}, days: {}, goals: {} }); d.routines = d.routines || {}; d.subjects = d.subjects || {}; d.recalls = d.recalls || {}; return d; },
   save(table, row){ const db = this.db(); const k = table.replace("planner_", ""); db[k][table === "planner_days" ? row.day : row.id] = row; LS.set("b6:local", db); },
   del(table, id){ const db = this.db(); delete db[table.replace("planner_", "")][id]; LS.set("b6:local", db); },
 };
@@ -205,7 +209,7 @@ async function flush(){
   flushing = true;
   let failed = false;
   // 목표 → 하루 → 블럭 순서 (블럭이 목표를 가리키니까)
-  const order = { planner_goals: 0, planner_routines: 0, planner_subjects: 0, planner_days: 1, planner_blocks: 2 };
+  const order = { planner_goals: 0, planner_routines: 0, planner_subjects: 0, planner_recalls: 1, planner_days: 1, planner_blocks: 2 };
   keys.sort((a, b) => order[OB[a].table] - order[OB[b].table]);
   for (const k of keys) {
     const e = OB[k]; if (!e) continue;
@@ -286,23 +290,24 @@ let channel = null;
 function subscribe(){
   if (S.local || !sb || channel) return;
   channel = sb.channel("planner-" + S.user.id);
-  ["planner_blocks", "planner_days", "planner_goals", "planner_routines", "planner_subjects"].forEach(table => channel.on("postgres_changes", { event: "*", schema: "public", table, filter: `user_id=eq.${S.user.id}` }, p => onRemote(table, p)));
+  ["planner_blocks", "planner_days", "planner_goals", "planner_routines", "planner_subjects", "planner_recalls"].forEach(table => channel.on("postgres_changes", { event: "*", schema: "public", table, filter: `user_id=eq.${S.user.id}` }, p => onRemote(table, p)));
   channel.subscribe(st => { if (st === "SUBSCRIBED" && S.ready) refreshAll(); });   // 다시 연결되면 놓친 것 채우기
 }
 function onRemote(table, p){
-  if (p.eventType === "DELETE") { if (table === "planner_goals" && p.old && p.old.id) { S.goals = S.goals.filter(g => g.id !== p.old.id); paintSoft(); } if (table === "planner_routines" && p.old && p.old.id) { S.routines = S.routines.filter(g => g.id !== p.old.id); if (S.modal === "routines") openModal(routinesHtml()); } if (table === "planner_subjects" && p.old && p.old.id) { S.subjects = S.subjects.filter(g => g.id !== p.old.id); paintSoft(); } return; }
+  if (p.eventType === "DELETE") { if (table === "planner_goals" && p.old && p.old.id) { S.goals = S.goals.filter(g => g.id !== p.old.id); paintSoft(); } if (table === "planner_routines" && p.old && p.old.id) { S.routines = S.routines.filter(g => g.id !== p.old.id); if (S.modal === "routines") openModal(routinesHtml()); } if (table === "planner_subjects" && p.old && p.old.id) { S.subjects = S.subjects.filter(g => g.id !== p.old.id); paintSoft(); } if (table === "planner_recalls" && p.old && p.old.id) { S.recalls = S.recalls.filter(g => g.id !== p.old.id); paintRecall(); } return; }
   const r = p.new; if (!r) return;
   if (!ingestServer(table, r)) return;
   if (table === "planner_blocks" && S.view === "day" && r.day === S.day) { paintBlocks(); return; }
   if (table === "planner_days" && S.view === "day" && r.day === S.day) { patchDay(); if (S.modal === "wiz") repaintWiz(); return; }
   if (table === "planner_routines") { if (S.modal === "routines" && !$(".mbox").contains(document.activeElement)) openModal(routinesHtml()); return; }
+  if (table === "planner_recalls") { paintRecall(); return; }
   if (table === "planner_subjects") { if (S.modal === "subjects") { if (!$(".mbox").contains(document.activeElement)) openModal(subjectsHtml()); paintDday(); return; } paintSoft(); return; }
   paintSoft();
 }
 async function refreshAll(){
   if (S.local || !S.user) return;
   const months = [...S.months]; S.months.clear();
-  try { await Promise.all([loadGoals(), loadRoutines(), loadSubjects(), ...months.map(loadMonth), loadAround(S.day)]); seedVisible(); paintSoft(); } catch (e) {}
+  try { await Promise.all([loadGoals(), loadRoutines(), loadSubjects(), loadRecalls(), ...months.map(loadMonth), loadAround(S.day)]); seedVisible(); paintSoft(); } catch (e) {}
 }
 
 // ---------- AI 코치 ----------
@@ -526,6 +531,7 @@ function dayHeadHtml(){
   </div>
   <div id="ritual">${ritualHtml()}</div>
   <div id="dday">${ddayHtml()}</div>
+  <div id="recall">${recallHtml()}</div>
   <div class="sheet focus" data-ink="day" style="--ar:${FOCUS_AR}"><span class="lbl">오늘의 한 줄</span><input data-day="focus" placeholder="오늘 가장 중요한 한 가지는?" value="${esc((S.days[S.day] || {}).focus)}" maxlength="80"></div>
   <div class="quick"><input id="qa" placeholder="＋ 빠른 추가 — 키워드 적고 Enter → 첫 빈 블럭으로" maxlength="40" enterkeyhint="done"><div id="inbox"></div></div>`;
 }
@@ -557,7 +563,7 @@ function blockHtml(i){
     <div class="bf">
       ${b && (sess(b).length || planMin(b)) ? `<div class="pva">${pvaHtml(b)}</div>` : ""}
       <span class="sts">${Object.entries(STS).map(([k, t]) => `<button class="sb sb-${k}${st === k ? " on" : ""}" data-st="${k}" data-i="${i}">${t}</button>`).join("")}</span>
-      <span class="bf-r">${S.subjects.length ? `<select data-f="subject_id" data-i="${i}" aria-label="과목">${subjOpts(b)}</select>` : ""}<select data-f="goal_id" data-i="${i}" aria-label="주간 목표">${goalOpts(b)}</select>${empty && !(b && strokesOf(b.ink).length) ? "" : `<button class="clr" data-act="clear" data-i="${i}" title="블럭 비우기">비우기</button>`}</span>
+      <span class="bf-r">${S.subjects.length ? `<select data-f="subject_id" data-i="${i}" aria-label="과목">${subjOpts(b)}</select>` : ""}<select data-f="goal_id" data-i="${i}" aria-label="주간 목표">${goalOpts(b)}</select>${empty ? "" : recallBtn(b, i)}${empty && !(b && strokesOf(b.ink).length) ? "" : `<button class="clr" data-act="clear" data-i="${i}" title="블럭 비우기">비우기</button>`}</span>
       ${sj && sj.total_units ? `<label class="units"><span>진도</span><input type="number" inputmode="numeric" min="0" data-f="units" data-i="${i}" value="${b.units || ""}" placeholder="0"><span>${esc(sj.unit_label || "쪽")}</span><small class="note">${esc(sj.name)} ${sj.done_units}/${sj.total_units}${esc(sj.unit_label || "쪽")}</small></label>` : ""}
       <label class="pdca"><b>C</b><input data-f="check_note" data-i="${i}" placeholder="한 줄 회고 — 어땠나요?" value="${esc(b && b.check_note)}" maxlength="80"></label>
       <label class="pdca"><b>A</b><input data-f="act_note" data-i="${i}" placeholder="다음엔 이렇게" value="${esc(b && b.act_note)}" maxlength="80"></label>
@@ -611,6 +617,7 @@ function reportHtml(mon){
     <div class="kpis"><div><b>${pctTxt(w.done, w.planned)}</b><small>블럭 완료 ${w.done}/${w.planned}</small></div><div><b>${pctTxt(w.coreDone, w.core)}</b><small>★ 코어 사수 ${w.coreDone}/${w.core}</small></div><div><b>${w.moved}</b><small>내일로 미룸</small></div></div>
     ${focusRep(mon)}
     ${subjWeekHtml(mon)}
+    ${recallWeekHtml(mon)}
     <div class="bars">${w.days.map(x => `<button data-go="${x.d}" class="${x.d === S.day ? "sel" : ""}"><span class="bar"><i style="height:${x.planned / max * 100}%"></i><em style="height:${x.done / max * 100}%"></em></span><small>${WD[pd(x.d).getDay()]}</small></button>`).join("")}</div>
     ${wk.length ? `<h4>주간 블럭 배분</h4>${wk.map(g => { const u = goalUse(g, mon), t = g.target || 0; return `<div class="alloc" style="--g:${goalColor(g)}"><span>◆ ${esc(g.title)}</span><span class="num">${u.done}/${t || u.used}</span><span class="meter"><i style="width:${t ? Math.min(100, u.used / t * 100) : 0}%"></i><em style="width:${t ? Math.min(100, u.done / t * 100) : 0}%"></em></span></div>`; }).join("")}` : `<p class="note">주간 목표를 정하면 블럭 배분이 여기 보여요.</p>`}
   </section>`;
@@ -1055,6 +1062,7 @@ function patchDay(){
   $$("[data-day]").forEach(el => { if (el !== document.activeElement && el.value !== (d[el.dataset.day] || "")) el.value = d[el.dataset.day] || ""; });
   $$("[data-mood]").forEach(b => b.classList.toggle("on", Number(b.dataset.mood) === d.mood));
   const ib = $("#inbox"); if (ib) ib.innerHTML = inboxHtml();
+  paintRecall(); paintDday();
   $$('.sheet[data-ink="day"], .sheet[data-ink="note"]').forEach(s => s._ink && s._ink.setDoc(s.dataset.ink === "day" ? d.ink : d.note_ink));
 }
 function mountInk(root = document){
@@ -1337,6 +1345,7 @@ function weekPayload(mon){
   const subjects = S.subjects.filter(x => x.active !== false).map(x => { const D = ddayInfo(x); return { name: x.name, weeklyTargetMin: x.weekly_goal_min || 0, weekMin: Math.round(subjMin(x.id, mon, addD(mon, 6))), exam: x.exam_date ? `${x.exam_name || x.name} ${x.exam_date} (D-${D.left})` : null, progress: x.total_units ? `${x.done_units}/${x.total_units}${x.unit_label}` : null }; });
   if (subjects.length) goals.push(...subjects.map(x => ({ title: `과목 ${x.name}${x.exam ? ` · 시험 ${x.exam}` : ""}${x.progress ? ` · 진도 ${x.progress}` : ""}`, target: Math.round(x.weeklyTargetMin / 60), used: Math.round(x.weekMin / 60), done: Math.round(x.weekMin / 60) })));
   return { mode: "planner_week", week: mon, days, goals,
+    recall: recallWeek(mon),
     stats: { done: w.done, planned: w.planned, core: w.core, coreDone: w.coreDone, moved: w.moved,
       focusMin: Math.round(per.reduce((t, x) => t + x.act, 0) / 60), planMin: Math.round(per.reduce((t, x) => t + x.plan, 0) / 60), am: slotRate(0), pm: slotRate(1), ev: slotRate(2) } };
 }
@@ -1548,6 +1557,101 @@ function setSubj(x, k, v){
   paintDday();
 }
 
+// ---------- 간격 반복 복습 ----------
+// 공부한 내용을 1·3·7·14·30·60일 뒤에 다시 떠올려요. 덮고 1분 동안 떠올린 뒤 기억남 / 흐릿 / 까먹음을 눌러요.
+const RC_INT = [1, 3, 7, 14, 30, 60];
+async function loadRecalls(){
+  if (S.local) { S.recalls = Object.values(LOCAL.db().recalls || {}); return; }
+  const since = new Date(Date.now() - 70 * 864e5).toISOString();
+  const { data, error } = await sb.from("planner_recalls").select("*").or(`done.eq.false,updated_at.gte.${since}`).order("due");
+  if (error) return;
+  const ids = new Set(data.map(r => r.id));
+  S.recalls = S.recalls.filter(r => ids.has(r.id) || OB[kOf("planner_recalls", r)]);
+  data.forEach(r => ingestServer("planner_recalls", r));
+}
+function addRecall(fields){
+  const src = fields.src_day || today();
+  const r = { id: uuid(), user_id: S.user ? S.user.id : null, subject_id: null, block_id: null, title: "", note: "", src_day: src, stage: 0, due: addD(src, RC_INT[0]), done: false, history: [], created_at: new Date().toISOString(), ...fields };
+  S.recalls.push(r); queue("planner_recalls", r); return r;
+}
+async function delRecall(id){
+  S.recalls = S.recalls.filter(r => r.id !== id);
+  if (S.local) { LOCAL.del("planner_recalls", id); return; }
+  delete OB[`planner_recalls|${id}`]; delete BASE[`planner_recalls|${id}`]; saveOB();
+  const { error } = await sb.from("planner_recalls").delete().eq("id", id);
+  if (error) toast("삭제하지 못했어요: " + error.message);
+}
+// good: 다음 간격으로 · hard: 지금 간격의 절반 뒤 다시 · again: 처음(1일)부터
+function rateRecall(r, k){
+  const td = today();
+  r.history = [...(r.history || []), { d: td, r: k, s: r.stage }];
+  if (k === "good") { r.stage++; if (r.stage >= RC_INT.length) r.done = true; else r.due = addD(td, RC_INT[r.stage]); }
+  else if (k === "hard") r.due = addD(td, Math.max(1, Math.ceil(RC_INT[r.stage] / 2)));
+  else { r.stage = 0; r.due = addD(td, RC_INT[0]); }
+  queue("planner_recalls", r);
+}
+function undoRate(r){
+  const h = [...(r.history || [])], last = h.pop(); if (!last || last.d !== today()) return;
+  r.history = h; r.stage = last.s ?? r.stage; r.done = false; r.due = today(); queue("planner_recalls", r);
+}
+const recallOf = b => b && S.recalls.find(r => r.block_id === b.id);
+function recallBtn(b, i){
+  const r = recallOf(b);
+  return `<button class="rcb${r ? " on" : ""}" data-act="recall" data-i="${i}" title="${r ? `복습 중 · 다음 ${r.done ? "없음(완료)" : md(r.due)}` : "1·3·7·14·30일 뒤 복습에 넣기"}">🔁${r ? (r.done ? " 완료" : ` ${md(r.due)}`) : " 복습"}</button>`;
+}
+function recallItem(r, mode){
+  const sj = r.subject_id && S.subjects.find(x => x.id === r.subject_id), td = today();
+  const late = mode === "due" ? dayDiff(r.due, td) : 0, ago = dayDiff(r.src_day, td);
+  const last = (r.history || []).slice(-1)[0];
+  return `<div class="rc${mode === "done" ? " ok" : ""}" style="--g:${sj ? esc(sj.color) : "var(--acc)"}">
+    <div class="rc-t"><b>${esc(r.title)}</b>
+      <small>${sj ? `<i class="sjdot"></i>${esc(sj.name)} · ` : ""}${r.stage + (mode === "done" && last && last.r === "good" ? 0 : 1)}회차 · ${ago > 0 ? `${ago}일 전 공부` : "오늘 공부"}${late > 0 ? ` · <em>${late}일 밀림</em>` : ""}</small>
+      ${r.note ? `<span class="rc-n">${esc(r.note)}</span>` : ""}</div>
+    ${mode === "due" ? `<span class="rc-btn"><button class="good" data-rc="good" data-id="${r.id}">기억남</button><button class="hard" data-rc="hard" data-id="${r.id}">흐릿</button><button class="again" data-rc="again" data-id="${r.id}">까먹음</button></span>`
+      : mode === "done" ? `<span class="rc-res">${{ good: "✓ 기억남", hard: "△ 흐릿", again: "✗ 다시" }[last && last.r] || ""}${r.done ? " · 졸업 🎓" : ` → ${md(r.due)}`}<button class="lnk" data-rc="undo" data-id="${r.id}">되돌리기</button></span>`
+      : `<span class="rc-res">${md(r.due)}</span>`}
+    <button class="x" data-rc="del" data-id="${r.id}" aria-label="삭제">×</button>
+  </div>`;
+}
+function recallHtml(){
+  const td = today(), isT = S.day === td;
+  const act = S.recalls.filter(r => !r.done || (r.history || []).some(h => h.d === S.day));
+  if (!isT) {
+    const plan = act.filter(r => !r.done && r.due === S.day);
+    return plan.length ? `<section class="card rcard"><h3>🔁 이 날 복습 예정 <small>${plan.length}개</small></h3>${plan.map(r => recallItem(r, "plan")).join("")}</section>` : "";
+  }
+  const due = act.filter(r => !r.done && r.due <= td && !(r.history || []).some(h => h.d === td)).sort((a, b) => a.due < b.due ? -1 : a.due > b.due ? 1 : a.stage - b.stage);
+  const doneT = act.filter(r => (r.history || []).some(h => h.d === td));
+  const soon = S.recalls.filter(r => !r.done && r.due > td), tmr = soon.filter(r => r.due === addD(td, 1)).length, wk = soon.filter(r => r.due <= addD(td, 7)).length;
+  const total = due.length + doneT.length;
+  return `<section class="card rcard${due.length ? " has" : ""}">
+    <h3>🔁 오늘 복습 ${total ? `<small>${doneT.length}/${total}</small>` : ""}${total ? `<span class="rc-bar"><i style="width:${doneT.length / total * 100}%"></i></span>` : ""}</h3>
+    ${due.length ? `<p class="note">공책을 덮고 <b>1분 동안 떠올려 본 뒤</b> 눌러요. 기억나면 간격이 늘어나요 (1→3→7→14→30→60일).</p>${due.map(r => recallItem(r, "due")).join("")}`
+      : total ? `<p class="rc-clear">오늘 복습 끝! 👏</p>` : `<p class="note">오늘 복습할 게 없어요. 블럭의 <b>🔁 복습</b>을 누르거나 아래에 적으면 1·3·7·14·30일 뒤에 다시 보여드려요.</p>`}
+    ${doneT.length ? `<details class="rc-done"><summary>오늘 끝낸 복습 ${doneT.length}개</summary>${doneT.map(r => recallItem(r, "done")).join("")}</details>` : ""}
+    <form class="addg" id="rc-add"><input placeholder="＋ 복습할 내용 (예: 3장 정규화, 영단어 Day 5)" maxlength="60">${S.subjects.length ? `<select id="rc-sj"><option value="">과목 없음</option>${S.subjects.filter(x => x.active !== false).map(x => `<option value="${x.id}">● ${esc(x.name)}</option>`).join("")}</select>` : ""}<button class="btn">추가</button></form>
+    ${soon.length ? `<small class="note rc-soon">내일 ${tmr}개 · 7일 안 ${wk}개 · 대기 ${soon.length}개</small>` : ""}
+  </section>`;
+}
+function paintRecall(){
+  const el = $("#recall"); if (!el) return;
+  if (el.contains(document.activeElement) && document.activeElement.matches("input,select")) return;
+  const open = el.querySelector("details[open]");
+  el.innerHTML = recallHtml();
+  if (open) { const d = el.querySelector("details"); if (d) d.open = true; }
+}
+function recallWeek(mon){
+  const sun = addD(mon, 6); let n = 0, good = 0, hard = 0, again = 0;
+  S.recalls.forEach(r => (r.history || []).forEach(h => { if (h.d >= mon && h.d <= sun) { n++; if (h.r === "good") good++; else if (h.r === "hard") hard++; else again++; } }));
+  const added = S.recalls.filter(r => r.src_day >= mon && r.src_day <= sun).length;
+  return { reviews: n, good, hard, again, added, waiting: S.recalls.filter(r => !r.done).length };
+}
+function recallWeekHtml(mon){
+  const w = recallWeek(mon);
+  if (!w.reviews && !w.added) return "";
+  return `<h4>🔁 간격 복습</h4><div class="kpis rcw"><div><b>${w.reviews}회</b><small>복습함 · 새로 ${w.added}개</small></div><div><b>${pctTxt(w.good, w.reviews)}</b><small>기억남 ${w.good} · 흐릿 ${w.hard} · 까먹음 ${w.again}</small></div></div>`;
+}
+
 // ---------- 이벤트 ----------
 const app = document.getElementById("app");
 document.addEventListener("input", e => {
@@ -1618,6 +1722,13 @@ document.addEventListener("submit", async e => {
     btn.disabled = false; if (error) toast("로그인 실패: " + error.message);
     return;
   }
+  if (e.target.id === "rc-add") {
+    const inp = e.target.querySelector("input"), v = inp.value.trim(); if (!v) return;
+    const sjs = $("#rc-sj");
+    addRecall({ title: v, subject_id: sjs && sjs.value || null, src_day: S.day });
+    inp.value = ""; inp.blur(); paintRecall(); toast(`내일(${md(addD(S.day, 1))})부터 복습해요`);
+    return;
+  }
   if (e.target.id === "sj-add") {
     const v = e.target.querySelector("input").value.trim(); if (!v) return;
     addSubject({ name: v });
@@ -1659,6 +1770,13 @@ document.addEventListener("click", e => {
   if (A.unbox) { const d = ensureDay(S.day); d.inbox = (d.inbox || []).filter(x => x.id !== A.unbox); queue("planner_days", d); patchDay(); repaintWiz(); return; }
   if (A.mood) { const d = ensureDay(S.day); d.mood = d.mood === Number(A.mood) ? null : Number(A.mood); queue("planner_days", d); patchDay(); $$("#modal [data-mood]").forEach(b => b.classList.toggle("on", Number(b.dataset.mood) === d.mood)); return; }
   if (A.wy || A.wtag || A.wcore || A.wst || ["wiz-next", "wiz-back", "wiz-done"].includes(A.act)) { wizAction(A, t); return; }
+  if (A.rc) {
+    const r = S.recalls.find(y => y.id === A.id); if (!r) return;
+    if (A.rc === "del") { if (!confirm(`'${r.title}' 복습을 지울까요?`)) return; delRecall(r.id).then(() => { paintRecall(); paintBlocks(); }); return; }
+    if (A.rc === "undo") undoRate(r);
+    else { rateRecall(r, A.rc); if (r.done) toast(`'${r.title}' 60일 복습까지 끝! 졸업이에요 🎓`); }
+    paintRecall(); paintBlocks(); return;
+  }
   if (A.sact) {
     const x = S.subjects.find(y => y.id === A.sid); if (!x) return;
     if (A.sact === "del") { if (!confirm(`'${x.name || "과목"}'을 지울까요? (블럭에 붙은 과목 표시만 사라지고 블럭은 그대로 있어요)`)) return; delSubject(x.id).then(() => { openModal(subjectsHtml()); paintDday(); }); return; }
@@ -1717,6 +1835,14 @@ document.addEventListener("click", e => {
     case "brk-x": S.brk = null; refreshHud(); paintFocus(); tick(true); break;
     case "routines": S.modal = "routines"; openModal(routinesHtml()); break;
     case "subjects": S.modal = "subjects"; openModal(subjectsHtml()); break;
+    case "recall": {
+      const b = (S.blocks[S.day] || [])[Number(A.i)]; if (!b || !b.keyword.trim()) break;
+      const r = recallOf(b);
+      if (r) { if (confirm(`'${r.title}' 복습을 그만할까요?`)) delRecall(r.id).then(() => { paintRecall(); paintBlocks(); }); break; }
+      addRecall({ title: b.keyword.trim(), note: (b.detail || "").trim().slice(0, 200), subject_id: b.subject_id || null, block_id: b.id, src_day: S.day });
+      toast(`'${b.keyword.trim()}'을 ${md(addD(S.day, 1))}부터 복습해요 (1·3·7·14·30·60일)`);
+      paintRecall(); paintBlocks(); break;
+    }
     case "tpl-save": saveTemplate(); break;
     case "wiz-am": openWiz("am"); break;
     case "wiz-pm": openWiz("pm"); break;
@@ -1780,8 +1906,8 @@ function seedVisible(){
 // ---------- 시작 ----------
 async function start(){
   S.ready = true;
-  if (S.local) { S.user = null; await Promise.all([loadGoals(), loadRoutines(), loadSubjects()]); route(); return; }
-  await Promise.all([loadGoals().catch(() => {}), loadRoutines().catch(() => {}), loadSubjects().catch(() => {}), flush()]);
+  if (S.local) { S.user = null; await Promise.all([loadGoals(), loadRoutines(), loadSubjects(), loadRecalls()]); route(); return; }
+  await Promise.all([loadGoals().catch(() => {}), loadRoutines().catch(() => {}), loadSubjects().catch(() => {}), loadRecalls().catch(() => {}), flush()]);
   subscribe();
   route();
 }
