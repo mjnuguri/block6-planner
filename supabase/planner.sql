@@ -139,3 +139,39 @@ revoke all on function public.planner_block_ink(uuid, date, int, jsonb, text[], 
 revoke all on function public.planner_day_ink(date, text, jsonb, text[], numeric) from public, anon;
 grant execute on function public.planner_block_ink(uuid, date, int, jsonb, text[], numeric) to authenticated;
 grant execute on function public.planner_day_ink(date, text, jsonb, text[], numeric) to authenticated;
+
+-- ---------- 반복 블럭 · 아침 계획 / 저녁 회고 ----------
+create table if not exists public.planner_routines (
+  id          uuid primary key default gen_random_uuid(),
+  user_id     uuid not null default auth.uid() references auth.users(id) on delete cascade,
+  keyword     text not null default '',
+  detail      text not null default '',
+  tag         text not null default 'normal' check (tag in ('core','normal','rest')),
+  slot        int not null default 0 check (slot between 0 and 5),   -- 들어갈 칸 (차 있으면 다음 빈 칸)
+  dows        int[] not null default '{1,2,3,4,5}',                  -- 요일: 0 일 · 1 월 … 6 토
+  time_hint   text not null default '',
+  active      boolean not null default true,
+  sort        int not null default 0,
+  created_at  timestamptz not null default now(),
+  updated_at  timestamptz not null default now()
+);
+drop trigger if exists trg_planner_routines_touch on public.planner_routines;
+create trigger trg_planner_routines_touch before update on public.planner_routines for each row execute function public.touch_updated_at();
+
+alter table public.planner_blocks add column if not exists routine_id uuid references public.planner_routines(id) on delete set null;
+alter table public.planner_blocks drop constraint if exists planner_blocks_status_check;
+alter table public.planner_blocks add constraint planner_blocks_status_check check (status in ('todo','doing','done','moved','skip'));
+alter table public.planner_days add column if not exists planned_at  timestamptz;          -- 아침 계획을 마친 시각
+alter table public.planner_days add column if not exists reviewed_at timestamptz;          -- 저녁 회고를 마친 시각
+alter table public.planner_days add column if not exists seeded jsonb not null default '[]'::jsonb;  -- 이 날 이미 넣은 반복 블럭 id (지워도 다시 안 생기게)
+
+do $$
+begin
+  alter table public.planner_routines enable row level security;
+  drop policy if exists "own rows" on public.planner_routines;
+  create policy "own rows" on public.planner_routines for all to authenticated using (auth.uid() = user_id) with check (auth.uid() = user_id);
+  grant select, insert, update, delete on public.planner_routines to authenticated;
+  if not exists (select 1 from pg_publication_tables where pubname = 'supabase_realtime' and schemaname = 'public' and tablename = 'planner_routines') then
+    alter publication supabase_realtime add table public.planner_routines;
+  end if;
+end $$;

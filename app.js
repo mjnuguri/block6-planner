@@ -22,7 +22,7 @@ const WD = "일월화수목금토";
 const SLOTS = ["오전 1", "오전 2", "오후 1", "오후 2", "저녁 1", "저녁 2"];
 const PERIODS = [["오전", "☀︎"], ["오후", "◐"], ["저녁", "☾"]];
 const TAGS = { core: "★ 코어", normal: "일반", rest: "휴식" };
-const STS = { todo: "대기", doing: "진행중", done: "완료", moved: "내일로" };
+const STS = { todo: "대기", doing: "진행중", done: "완료", moved: "내일로", skip: "못 함" };
 const GOAL_COLORS = ["#E4572E", "#2E86AB", "#3BB273", "#F2A541", "#8E6CEF", "#E84A8A", "#17BEBB", "#7A8B99"];
 const BLOCK_AR = 3.2, NOTE_AR = 0.72, FOCUS_AR = 11;
 const LS = { get: (k, d) => { try { const v = localStorage.getItem(k); return v ? JSON.parse(v) : d; } catch (e) { return d; } }, set: (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) {} } };
@@ -36,6 +36,7 @@ const S = {
   blocks: {},          // day → [row|null × 6]
   days: {},            // day → row
   goals: [],
+  routines: [],
   months: new Set(),   // 불러온 달 'YYYY-MM'
   goalYear: new Date().getMonth() >= 10 ? new Date().getFullYear() + 1 : new Date().getFullYear(),
   goalMonth: null,
@@ -60,8 +61,8 @@ function setTheme(t){ document.documentElement.dataset.theme = t; LS.set("b6:the
 setTheme(LS.get("b6:theme", matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "paper"));
 
 // ---------- 데이터 ----------
-function blankBlock(day, slot){ return { id: uuid(), user_id: S.user ? S.user.id : null, day, slot, keyword: "", detail: "", time_hint: "", tag: "normal", status: "todo", goal_id: null, check_note: "", act_note: "", ink: {}, moved_to: null }; }
-function blankDay(day){ return { user_id: S.user ? S.user.id : null, day, focus: "", inbox: [], note_text: "", note_ink: {}, ink: {}, review: "", mood: null }; }
+function blankBlock(day, slot){ return { id: uuid(), user_id: S.user ? S.user.id : null, day, slot, keyword: "", detail: "", time_hint: "", tag: "normal", status: "todo", goal_id: null, check_note: "", act_note: "", ink: {}, moved_to: null, routine_id: null }; }
+function blankDay(day){ return { user_id: S.user ? S.user.id : null, day, focus: "", inbox: [], note_text: "", note_ink: {}, ink: {}, review: "", mood: null, planned_at: null, reviewed_at: null, seeded: [] }; }
 const dayBlocks = d => S.blocks[d] || (S.blocks[d] = [null, null, null, null, null, null]);
 const ensureBlock = (d, i) => { const a = dayBlocks(d); return a[i] || (a[i] = blankBlock(d, i)); };
 const ensureDay = d => S.days[d] || (S.days[d] = blankDay(d));
@@ -74,6 +75,7 @@ function ingest(table, row){
     a[row.slot] = row;
   } else if (table === "planner_days") S.days[row.day] = row;
   else if (table === "planner_goals") { const i = S.goals.findIndex(g => g.id === row.id); if (i >= 0) S.goals[i] = row; else S.goals.push(row); }
+  else if (table === "planner_routines") { const i = S.routines.findIndex(g => g.id === row.id); if (i >= 0) S.routines[i] = row; else S.routines.push(row); }
 }
 
 // ---------- 동기화 모델 ----------
@@ -81,11 +83,12 @@ function ingest(table, row){
 // 필기는 '추가한 획 / 지운 획 id'만 보내 서버에서 합쳐요(planner_block_ink / planner_day_ink).
 // 다른 기기 변경이 오면 3-way 병합: 내가 안 바꾼 칸은 서버 값, 내가 바꾼 칸은 내 값, 필기는 획 단위로 합침.
 const DATA_F = {
-  planner_blocks: ["slot", "keyword", "detail", "time_hint", "tag", "status", "goal_id", "check_note", "act_note", "moved_to"],
-  planner_days: ["focus", "inbox", "note_text", "review", "mood"],
+  planner_blocks: ["slot", "keyword", "detail", "time_hint", "tag", "status", "goal_id", "check_note", "act_note", "moved_to", "routine_id"],
+  planner_days: ["focus", "inbox", "note_text", "review", "mood", "planned_at", "reviewed_at", "seeded"],
   planner_goals: ["level", "period", "parent_id", "title", "color", "target", "done", "sort"],
+  planner_routines: ["keyword", "detail", "tag", "slot", "dows", "time_hint", "active", "sort"],
 };
-const INK_F = { planner_blocks: ["ink"], planner_days: ["ink", "note_ink"], planner_goals: [] };
+const INK_F = { planner_blocks: ["ink"], planner_days: ["ink", "note_ink"], planner_goals: [], planner_routines: [] };
 const BASE = {};
 const kOf = (table, row) => `${table}|${table === "planner_days" ? row.day : row.id}`;
 const clone = o => o === undefined ? undefined : JSON.parse(JSON.stringify(o));
@@ -117,6 +120,7 @@ function localOf(table, k, fallback){
   const [, id] = k.split("|");
   if (table === "planner_days") return S.days[id] || fallback;
   if (table === "planner_goals") return S.goals.find(g => g.id === id) || fallback;
+  if (table === "planner_routines") return S.routines.find(g => g.id === id) || fallback;
   for (const a of Object.values(S.blocks)) for (const b of a) if (b && b.id === id) return b;
   return fallback;
 }
@@ -136,7 +140,7 @@ function ingestServer(table, r){
 
 // 이 기기에서만 쓰는 모드 (로그인 없이)
 const LOCAL = {
-  db: () => LS.get("b6:local", { blocks: {}, days: {}, goals: {} }),
+  db: () => { const d = LS.get("b6:local", { blocks: {}, days: {}, goals: {} }); d.routines = d.routines || {}; return d; },
   save(table, row){ const db = this.db(); const k = table.replace("planner_", ""); db[k][table === "planner_days" ? row.day : row.id] = row; LS.set("b6:local", db); },
   del(table, id){ const db = this.db(); delete db[table.replace("planner_", "")][id]; LS.set("b6:local", db); },
 };
@@ -164,7 +168,7 @@ async function loadMonth(ym){
 }
 async function loadAround(day){
   const mon = monday(day), sun = addD(mon, 6);
-  const need = new Set([day.slice(0, 7), mon.slice(0, 7), sun.slice(0, 7), addD(day, 1).slice(0, 7)]);
+  const need = new Set([day.slice(0, 7), mon.slice(0, 7), sun.slice(0, 7), addD(day, 1).slice(0, 7), addD(day, -1).slice(0, 7)]);
   await Promise.all([...need].map(loadMonth));
 }
 async function loadGoals(){
@@ -197,7 +201,7 @@ async function flush(){
   flushing = true;
   let failed = false;
   // 목표 → 하루 → 블럭 순서 (블럭이 목표를 가리키니까)
-  const order = { planner_goals: 0, planner_days: 1, planner_blocks: 2 };
+  const order = { planner_goals: 0, planner_routines: 0, planner_days: 1, planner_blocks: 2 };
   keys.sort((a, b) => order[OB[a].table] - order[OB[b].table]);
   for (const k of keys) {
     const e = OB[k]; if (!e) continue;
@@ -278,21 +282,22 @@ let channel = null;
 function subscribe(){
   if (S.local || !sb || channel) return;
   channel = sb.channel("planner-" + S.user.id);
-  ["planner_blocks", "planner_days", "planner_goals"].forEach(table => channel.on("postgres_changes", { event: "*", schema: "public", table, filter: `user_id=eq.${S.user.id}` }, p => onRemote(table, p)));
+  ["planner_blocks", "planner_days", "planner_goals", "planner_routines"].forEach(table => channel.on("postgres_changes", { event: "*", schema: "public", table, filter: `user_id=eq.${S.user.id}` }, p => onRemote(table, p)));
   channel.subscribe(st => { if (st === "SUBSCRIBED" && S.ready) refreshAll(); });   // 다시 연결되면 놓친 것 채우기
 }
 function onRemote(table, p){
-  if (p.eventType === "DELETE") { if (table === "planner_goals" && p.old && p.old.id) { S.goals = S.goals.filter(g => g.id !== p.old.id); paintSoft(); } return; }
+  if (p.eventType === "DELETE") { if (table === "planner_goals" && p.old && p.old.id) { S.goals = S.goals.filter(g => g.id !== p.old.id); paintSoft(); } if (table === "planner_routines" && p.old && p.old.id) { S.routines = S.routines.filter(g => g.id !== p.old.id); if (S.modal === "routines") openModal(routinesHtml()); } return; }
   const r = p.new; if (!r) return;
   if (!ingestServer(table, r)) return;
   if (table === "planner_blocks" && S.view === "day" && r.day === S.day) { paintBlocks(); return; }
-  if (table === "planner_days" && S.view === "day" && r.day === S.day) { patchDay(); return; }
+  if (table === "planner_days" && S.view === "day" && r.day === S.day) { patchDay(); if (S.modal === "wiz") repaintWiz(); return; }
+  if (table === "planner_routines") { if (S.modal === "routines" && !$(".mbox").contains(document.activeElement)) openModal(routinesHtml()); return; }
   paintSoft();
 }
 async function refreshAll(){
   if (S.local || !S.user) return;
   const months = [...S.months]; S.months.clear();
-  try { await Promise.all([loadGoals(), ...months.map(loadMonth), loadAround(S.day)]); paintSoft(); } catch (e) {}
+  try { await Promise.all([loadGoals(), loadRoutines(), ...months.map(loadMonth), loadAround(S.day)]); seedVisible(); paintSoft(); } catch (e) {}
 }
 
 // ---------- AI 코치 ----------
@@ -326,6 +331,7 @@ function applyCoach(all){
   });
   if ((c.overflow || []).length) { const d = ensureDay(S.day); d.inbox = [...(d.inbox || []), ...c.overflow.map(t => ({ id: uuid().slice(0, 8), text: t, from: "AI" }))]; queue("planner_days", d); }
   closeModal(); toast("6블럭에 배분했어요"); paint();
+  if (S.wizBack) { const w = S.wizBack; S.wizBack = null; S.wiz = w; S.modal = "wiz"; openModal(wizHtml()); $(".mbox").classList.add("wz"); }
 }
 
 // ---------- 블럭 동작 ----------
@@ -340,6 +346,13 @@ function setStatus(i, st){
 async function moveToTomorrow(row){
   const t = addD(row.day, 1);
   try { await loadMonth(t.slice(0, 7)); } catch (e) {}
+  if (row.routine_id) {   // 반복 블럭: 내일도 같은 반복이 들어가면 복사하지 않아요
+    seedDay(t);
+    if (dayBlocks(t).some(b => b && b.routine_id === row.routine_id)) {
+      row.status = "moved"; row.moved_to = t; queue("planner_blocks", row); paintBlocks(); paintSoft();
+      toast("내일도 반복 블럭으로 들어가 있어요"); return;
+    }
+  }
   const a = dayBlocks(t), free = a.findIndex(b => !b || !b.keyword.trim());
   if (free >= 0) {
     const n = ensureBlock(t, free);
@@ -449,6 +462,7 @@ function dayHeadHtml(){
     <div class="ring" style="--p:${ring}" title="완료 ${st.done}/${st.planned}"><b>${st.done}<small>/${st.planned || 6}</small></b></div>
     <button class="btn ai" data-act="coach">✦ AI 코치</button>
   </div>
+  <div id="ritual">${ritualHtml()}</div>
   <div class="sheet focus" data-ink="day" style="--ar:${FOCUS_AR}"><span class="lbl">오늘의 한 줄</span><input data-day="focus" placeholder="오늘 가장 중요한 한 가지는?" value="${esc((S.days[S.day] || {}).focus)}" maxlength="80"></div>
   <div class="quick"><input id="qa" placeholder="＋ 빠른 추가 — 키워드 적고 Enter → 첫 빈 블럭으로" maxlength="40" enterkeyhint="done"><div id="inbox"></div></div>`;
 }
@@ -466,7 +480,7 @@ function blockHtml(i){
   return `<article class="blk t-${tag} s-${st}${empty ? " empty" : ""}${S.open.has(i) ? " open" : ""}" data-slot="${i}">
     <div class="bh">
       <span class="grip" draggable="true" title="끌어서 순서 바꾸기" aria-label="순서 바꾸기">⠿</span>
-      <button class="per" data-act="toggle" data-i="${i}">${SLOTS[i]}</button>
+      <button class="per" data-act="toggle" data-i="${i}">${SLOTS[i]}</button>${b && b.routine_id ? `<span class="rbadge" title="반복 블럭">↻</span>` : ""}
       <input class="tm" data-f="time_hint" data-i="${i}" placeholder="시간" value="${esc(b && b.time_hint)}" maxlength="20">
       <span class="tags">${Object.entries(TAGS).map(([k, t]) => `<button class="tg tg-${k}${tag === k ? " on" : ""}" data-tag="${k}" data-i="${i}">${t}</button>`).join("")}</span>
       <button class="chk${st === "done" ? " on" : ""}" data-st="done" data-i="${i}" aria-label="완료">✓</button>
@@ -606,6 +620,7 @@ function settingsHtml(){
   return `<h2>설정</h2>
     <p>${S.local ? "이 기기에만 저장하는 모드예요." : `로그인: <b>${esc(S.user && S.user.email)}</b><br><span class="note">아이폰·아이패드·맥에서 같은 계정으로 열면 실시간으로 맞춰져요.</span>`}</p>
     <div class="row"><span>화면</span><span><button class="chip${document.documentElement.dataset.theme !== "dark" ? " on" : ""}" data-theme="paper">종이</button> <button class="chip${document.documentElement.dataset.theme === "dark" ? " on" : ""}" data-theme="dark">다크</button></span></div>
+    <div class="row"><span>반복 블럭 · 요일별 틀</span><button class="chip" data-act="routines">관리하기</button></div>
     <div class="row"><span>마우스·손가락 필기</span><button class="chip${Ink.mode ? " on" : ""}" data-act="inkmode">${Ink.mode ? "켜짐" : "꺼짐"}</button></div>
     <p class="note">애플펜슬은 언제나 바로 써져요. 손바닥이 닿는 건 무시하고, 손가락으로는 화면을 넘길 수 있어요.</p>
     <div class="row"><span></span><span>${S.local ? `<button class="btn" data-act="logout">로그인하기</button>` : `<button class="btn" data-act="logout">로그아웃</button>`} <button class="btn primary" data-act="close">닫기</button></span></div>`;
@@ -622,6 +637,193 @@ function coachHtml(){
       <div class="row"><button class="btn" data-act="applyall">전부 덮어쓰기</button><button class="btn primary" data-act="applyempty">빈 블럭에만 넣기</button></div></div>` : ""}`;
 }
 function paintCoach(){ if (S.modal === "coach") { const v = ($("#coach-in") || {}).value; openModal(coachHtml()); if (v != null && !S.coach) $("#coach-in").value = v; } }
+
+// ---------- 반복 블럭 ----------
+const DOWS = [[1, "월"], [2, "화"], [3, "수"], [4, "목"], [5, "금"], [6, "토"], [0, "일"]];
+const PRESETS = { 평일: [1, 2, 3, 4, 5], 주말: [0, 6], 매일: [0, 1, 2, 3, 4, 5, 6] };
+// 같은 반복 · 같은 날이면 어느 기기에서 만들어도 같은 블럭 id → 두 번 생기지 않아요
+function idFrom(str){
+  const h = [0x811c9dc5, 0x01000193, 0x9e3779b9, 0x85ebca6b].map((seed, k) => { let x = seed ^ k; for (let i = 0; i < str.length; i++) { x ^= str.charCodeAt(i) + k; x = Math.imul(x, 0x01000193) >>> 0; } return x >>> 0; });
+  const hex = h.map(n => n.toString(16).padStart(8, "0")).join("");
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-4${hex.slice(13, 16)}-${(8 + parseInt(hex[16], 16) % 4).toString(16)}${hex.slice(17, 20)}-${hex.slice(20, 32)}`;
+}
+async function loadRoutines(){
+  if (S.local) { S.routines = Object.values(LOCAL.db().routines || {}); return; }
+  const { data, error } = await sb.from("planner_routines").select("*").order("sort").order("created_at");
+  if (error) return;
+  const ids = new Set(data.map(r => r.id));
+  S.routines = S.routines.filter(r => ids.has(r.id) || OB[kOf("planner_routines", r)]);
+  data.forEach(r => ingestServer("planner_routines", r));
+}
+// 그날 블럭에 반복 블럭 채우기 (오늘·앞으로의 날만, 한 번만)
+function seedDay(d){
+  if (d < today()) return false;
+  const dow = pd(d).getDay();
+  const rs = S.routines.filter(r => r.active && (r.dows || []).includes(dow) && r.keyword.trim()).sort((a, b) => a.slot - b.slot || a.sort - b.sort);
+  if (!rs.length) return false;
+  const seeded = new Set(((S.days[d] || {}).seeded) || []);
+  const todo = rs.filter(r => !seeded.has(r.id));
+  if (!todo.length) return false;
+  const a = dayBlocks(d), dr = ensureDay(d);
+  for (const r of todo) {
+    seeded.add(r.id);
+    if (a.some(b => b && b.routine_id === r.id)) continue;
+    const free = i => !a[i] || (!a[i].keyword.trim() && !strokesOf(a[i].ink).length);
+    const slot = free(r.slot) ? r.slot : [0, 1, 2, 3, 4, 5].find(free);
+    if (slot == null) { dr.inbox = [...(dr.inbox || []), { id: uuid().slice(0, 8), text: r.keyword, from: "반복" }]; continue; }
+    const row = a[slot] || (a[slot] = { ...blankBlock(d, slot), id: idFrom(r.id + d) });
+    Object.assign(row, { keyword: r.keyword, detail: r.detail, tag: r.tag, time_hint: r.time_hint, routine_id: r.id });
+    queue("planner_blocks", row);
+  }
+  dr.seeded = [...seeded]; queue("planner_days", dr);
+  return true;
+}
+function addRoutine(fields){
+  const r = { id: uuid(), user_id: S.user ? S.user.id : null, keyword: "", detail: "", tag: "normal", slot: 0, dows: [1, 2, 3, 4, 5], time_hint: "", active: true, sort: S.routines.length, created_at: new Date().toISOString(), ...fields };
+  S.routines.push(r); queue("planner_routines", r); return r;
+}
+async function delRoutine(id){
+  S.routines = S.routines.filter(r => r.id !== id);
+  if (S.local) { LOCAL.del("planner_routines", id); return; }
+  delete OB[`planner_routines|${id}`]; delete BASE[`planner_routines|${id}`]; saveOB();
+  const { error } = await sb.from("planner_routines").delete().eq("id", id);
+  if (error) toast("삭제하지 못했어요: " + error.message);
+}
+function routinesHtml(){
+  const rs = [...S.routines].sort((a, b) => a.slot - b.slot || a.sort - b.sort);
+  const dowTxt = d => { const s = [...(d || [])].sort().join(); return Object.entries(PRESETS).find(([, v]) => [...v].sort().join() === s)?.[0] || DOWS.filter(([n]) => (d || []).includes(n)).map(([, t]) => t).join("·") || "요일 없음"; };
+  return `<h2>↻ 반복 블럭</h2>
+    <p class="note">정한 요일이 되면 그 칸에 자동으로 들어가요. 칸이 차 있으면 다음 빈 칸으로 가요. 그날 블럭을 지워도 다시 생기지 않아요.</p>
+    <div class="rt-list">${rs.length ? rs.map(r => `<div class="rt${r.active ? "" : " off"}" data-rid="${r.id}">
+      <div class="rt-top">
+        <input data-r="keyword" data-rid="${r.id}" value="${esc(r.keyword)}" placeholder="행동 키워드" maxlength="40">
+        <select data-r="slot" data-rid="${r.id}">${SLOTS.map((s, i) => `<option value="${i}"${r.slot === i ? " selected" : ""}>${s}</option>`).join("")}</select>
+        <button class="chip${r.active ? " on" : ""}" data-ract="toggle" data-rid="${r.id}">${r.active ? "켜짐" : "꺼짐"}</button>
+        <button class="x" data-ract="del" data-rid="${r.id}" aria-label="삭제">×</button>
+      </div>
+      <div class="rt-bot">
+        <span class="dows">${DOWS.map(([n, t]) => `<button class="${(r.dows || []).includes(n) ? "on" : ""}" data-rdow="${n}" data-rid="${r.id}">${t}</button>`).join("")}</span>
+        <span class="tags">${Object.entries(TAGS).map(([k, t]) => `<button class="tg tg-${k}${r.tag === k ? " on" : ""}" data-rtag="${k}" data-rid="${r.id}">${t}</button>`).join("")}</span>
+        <input class="tm" data-r="time_hint" data-rid="${r.id}" value="${esc(r.time_hint)}" placeholder="시간" maxlength="20">
+        <small class="note">${dowTxt(r.dows)}</small>
+      </div></div>`).join("") : `<p class="note center">아직 없어요. 아래에서 추가하거나, 오늘 블럭을 틀로 저장해 보세요.</p>`}</div>
+    <form class="addg" id="rt-add"><input placeholder="＋ 반복할 행동 (예: 운동, 영어 쉐도잉)" maxlength="40"><select id="rt-slot">${SLOTS.map((s, i) => `<option value="${i}">${s}</option>`).join("")}</select><select id="rt-pre">${Object.keys(PRESETS).map(k => `<option>${k}</option>`).join("")}</select><button class="btn">추가</button></form>
+    <div class="row"><button class="btn ghost" data-act="tpl-save">오늘(${WD[pd(S.day).getDay()]}) 블럭을 틀로 저장</button><button class="btn primary" data-act="close">닫기</button></div>`;
+}
+function saveTemplate(){
+  const dow = pd(S.day).getDay(), rows = dayBlocks(S.day).filter(b => b && b.keyword.trim() && !b.routine_id);
+  if (!rows.length) { toast("틀로 저장할 블럭이 없어요"); return; }
+  rows.forEach(b => { const r = addRoutine({ keyword: b.keyword, detail: b.detail, tag: b.tag, slot: b.slot, dows: [dow], time_hint: b.time_hint }); b.routine_id = r.id; queue("planner_blocks", b); });
+  const d = ensureDay(S.day); d.seeded = [...new Set([...(d.seeded || []), ...S.routines.map(r => r.id)])]; queue("planner_days", d);
+  toast(`${rows.length}개를 매주 ${WD[dow]}요일 반복으로 저장했어요`);
+  openModal(routinesHtml());
+}
+
+// ---------- 아침 계획 · 저녁 회고 ----------
+const nowIso = () => new Date().toISOString();
+function ritualState(){
+  const d = S.days[S.day] || {}, h = new Date().getHours(), isToday = S.day === today();
+  return { planned: !!d.planned_at, reviewed: !!d.reviewed_at, morningDue: isToday && h >= 5 && h < 13 && !d.planned_at, eveningDue: isToday && h >= 18 && !d.reviewed_at };
+}
+function ritualHtml(){
+  const r = ritualState();
+  if (r.morningDue) return `<button class="ritual due am" data-act="wiz-am"><span>☀︎</span><b>아침 계획 3분</b><small>어제 남은 일 정리 → 6블럭 채우기 → ★코어 고르기</small><em>시작 ›</em></button>`;
+  if (r.eveningDue) return `<button class="ritual due pm" data-act="wiz-pm"><span>☾</span><b>저녁 회고 3분</b><small>블럭마다 완료·미룸 체크 → 한 줄 회고 → 내일 준비</small><em>시작 ›</em></button>`;
+  return `<div class="rituals"><button class="chip${r.planned ? " on" : ""}" data-act="wiz-am">☀︎ 아침 계획${r.planned ? " ✓" : ""}</button><button class="chip${r.reviewed ? " on" : ""}" data-act="wiz-pm">☾ 저녁 회고${r.reviewed ? " ✓" : ""}</button><button class="chip" data-act="routines">↻ 반복 블럭</button></div>`;
+}
+function streak(){
+  let n = 0, d = today();
+  if (!(S.days[d] || {}).reviewed_at) d = addD(d, -1);
+  while ((S.days[d] || {}).reviewed_at && n < 400) { n++; d = addD(d, -1); }
+  return n;
+}
+const filled = d => dayBlocks(d).map((b, i) => ({ b, i })).filter(x => x.b && x.b.keyword.trim());
+function wizHtml(){
+  const W = S.wiz, d = S.day, y = addD(d, -1);
+  const steps = W.kind === "am" ? ["어제 정리", "6블럭 채우기", "★ 코어 고르기"] : ["블럭 체크", "하루 회고", "내일 준비"];
+  const head = `<div class="wz-h"><h2>${W.kind === "am" ? "☀︎ 아침 계획" : "☾ 저녁 회고"} <small>${pd(d).getMonth() + 1}/${pd(d).getDate()} ${WD[pd(d).getDay()]}</small></h2>
+    <ol class="wz-steps">${steps.map((s, i) => `<li class="${i === W.step ? "on" : i < W.step ? "done" : ""}">${s}</li>`).join("")}</ol></div>`;
+  const nav = (last, nextLabel) => `<div class="row wz-nav"><button class="btn" data-act="${W.step ? "wiz-back" : "close"}">${W.step ? "‹ 이전" : "나중에"}</button><button class="btn primary" data-act="${last ? "wiz-done" : "wiz-next"}">${nextLabel || (last ? "완료" : "다음 ›")}</button></div>`;
+  let body = "";
+  if (W.kind === "am" && W.step === 0) {
+    const left = filled(y).filter(x => x.b.status === "todo" || x.b.status === "doing");
+    const ib = (S.days[d] || {}).inbox || [];
+    body = `<p class="note">어제 못 끝낸 일과 미룬 일이에요. 오늘 할 것만 가져오세요.</p>
+      ${left.length ? `<h4>어제 ${pd(y).getMonth() + 1}/${pd(y).getDate()} 남은 블럭</h4>${left.map(x => `<div class="wz-row"><span class="per">${SLOTS[x.i]}</span><b>${x.b.tag === "core" ? "★ " : ""}${esc(x.b.keyword)}</b><span><button class="chip" data-wy="take" data-i="${x.i}">오늘로</button> <button class="chip" data-wy="drop" data-i="${x.i}">놓아주기</button></span></div>`).join("")}` : ""}
+      ${ib.length ? `<h4>미룬 일</h4>${ib.map(x => `<div class="wz-row"><span class="per">${esc(x.from === "반복" ? "반복" : x.from === "AI" ? "AI" : "미룸")}</span><b>${esc(x.text)}</b><span><button class="chip" data-place="${esc(x.id)}">블럭에 넣기</button> <button class="chip" data-unbox="${esc(x.id)}">지우기</button></span></div>`).join("")}` : ""}
+      ${!left.length && !ib.length ? `<div class="wz-empty">✨ 어제 남은 일이 없어요. 깔끔하게 시작해요!</div>` : ""}
+      ${nav(false)}`;
+  } else if (W.kind === "am" && W.step === 1) {
+    body = `<p class="note">시간보다 <b>행동 키워드</b>를 먼저 적어요. 한 블럭은 2~3시간짜리 큰 덩어리예요.</p>
+      <div class="wz-blocks">${SLOTS.map((s, i) => { const b = dayBlocks(d)[i]; return `<div class="wz-b t-${b ? b.tag : "normal"}"><span class="per">${s}</span><input data-f="keyword" data-i="${i}" value="${esc(b && b.keyword)}" placeholder="${i % 2 ? "" : PERIODS[i / 2][0] + " 첫 블럭 — "}행동 키워드" maxlength="40"><span class="tags">${Object.entries(TAGS).map(([k, t]) => `<button class="tg tg-${k}${(b ? b.tag : "normal") === k ? " on" : ""}" data-wtag="${k}" data-i="${i}">${k === "core" ? "★" : t}</button>`).join("")}</span></div>`; }).join("")}</div>
+      <div class="row"><button class="btn ai" data-act="coach">✦ 할 일 목록으로 AI가 채우기</button><span></span></div>
+      ${nav(false)}`;
+  } else if (W.kind === "am" && W.step === 2) {
+    const f = filled(d), core = f.filter(x => x.b.tag === "core").length;
+    body = `<p class="note">오늘 무슨 일이 있어도 지킬 블럭 1~2개를 ★코어로 골라요.</p>
+      ${f.length ? `<div class="wz-core">${f.map(x => `<button class="${x.b.tag === "core" ? "on" : ""}" data-wcore="${x.i}"><span class="per">${SLOTS[x.i]}</span><b>${esc(x.b.keyword)}</b><i>★</i></button>`).join("")}</div>` : `<div class="wz-empty">먼저 블럭을 채워 주세요.</div>`}
+      ${core > 2 ? `<p class="warn">코어가 ${core}개예요. 2개 이하일 때 지킬 확률이 높아요.</p>` : ""}
+      <label class="wz-focus"><span>오늘의 한 줄</span><input data-day="focus" value="${esc((S.days[d] || {}).focus)}" placeholder="오늘 가장 중요한 한 가지는?" maxlength="80"></label>
+      ${nav(true, "계획 완료 ✓")}`;
+  } else if (W.kind === "pm" && W.step === 0) {
+    const f = filled(d).filter(x => x.b.status !== "moved");
+    body = `<p class="note">블럭마다 어떻게 됐는지 골라 주세요. 한 줄 회고(C)는 짧게, 솔직하게.</p>
+      ${f.length ? f.map(x => `<div class="wz-check t-${x.b.tag}"><div class="wz-row"><span class="per">${SLOTS[x.i]}</span><b>${x.b.tag === "core" ? "★ " : ""}${esc(x.b.keyword)}</b>
+        <span class="sts">${[["done", "완료"], ["moved", "내일로"], ["skip", "못 함"]].map(([k, t]) => `<button class="sb sb-${k}${x.b.status === k ? " on" : ""}" data-wst="${k}" data-i="${x.i}">${t}</button>`).join("")}</span></div>
+        <label class="pdca"><b>C</b><input data-f="check_note" data-i="${x.i}" value="${esc(x.b.check_note)}" placeholder="어땠나요?" maxlength="80"></label></div>`).join("") : `<div class="wz-empty">오늘 적힌 블럭이 없어요.</div>`}
+      ${filled(d).filter(x => x.b.status === "moved").length ? `<p class="note">→ 이미 내일로 미룬 블럭 ${filled(d).filter(x => x.b.status === "moved").length}개</p>` : ""}
+      ${nav(false)}`;
+  } else if (W.kind === "pm" && W.step === 1) {
+    const dd = S.days[d] || {};
+    body = `<p class="note">오늘 하루를 한 번에 돌아봐요.</p>
+      <div class="moods">${["😣", "😕", "🙂", "😊", "🤩"].map((m, i) => `<button data-mood="${i + 1}" class="${dd.mood === i + 1 ? "on" : ""}">${m}</button>`).join("")}</div>
+      <textarea data-day="review" rows="4" placeholder="잘한 것 · 아쉬운 것 · 내일 바꿀 한 가지 (Act)">${esc(dd.review)}</textarea>
+      ${nav(false)}`;
+  } else {
+    const st = dayStat(d), t = addD(d, 1), tf = filled(t), sk = streak() + ((S.days[d] || {}).reviewed_at ? 0 : 1);
+    body = `<div class="wz-sum">
+        <div><b>${pctTxt(st.done, st.planned)}</b><small>블럭 완료 ${st.done}/${st.planned}</small></div>
+        <div><b>${pctTxt(st.coreDone, st.core)}</b><small>★ 코어 사수 ${st.coreDone}/${st.core}</small></div>
+        <div><b>${sk}일</b><small>연속 회고</small></div></div>
+      <h4>내일 ${pd(t).getMonth() + 1}/${pd(t).getDate()} ${WD[pd(t).getDay()]} 미리 보기</h4>
+      ${tf.length ? `<div class="wz-tmr">${tf.map(x => `<span class="t-${x.b.tag}">${SLOTS[x.i]} · ${esc(x.b.keyword)}</span>`).join("")}</div>` : `<p class="note">내일 블럭은 아직 비어 있어요. 아침에 3분이면 채울 수 있어요.</p>`}
+      ${nav(true, "회고 완료 ✓")}`;
+  }
+  return head + `<div class="wz-body">${body}</div>`;
+}
+function openWiz(kind){ S.wiz = { kind, step: 0 }; S.modal = "wiz"; openModal(wizHtml()); $(".mbox").classList.add("wz"); }
+function repaintWiz(){ if (S.modal !== "wiz") return; const box = $(".mbox"), sc = box ? box.scrollTop : 0; openModal(wizHtml()); $(".mbox").classList.add("wz"); $(".mbox").scrollTop = sc; }
+async function wizAction(A, t){
+  const d = S.day, y = addD(d, -1);
+  if (A.wy) {
+    const row = dayBlocks(y)[Number(A.i)]; if (!row) return;
+    if (A.wy === "take") {
+      const a = dayBlocks(d), free = a.findIndex(b => !b || !b.keyword.trim());
+      if (free < 0) { const dd = ensureDay(d); dd.inbox = [...(dd.inbox || []), { id: uuid().slice(0, 8), text: row.keyword, from: y }]; queue("planner_days", dd); toast("빈 블럭이 없어 '미룬 일'에 넣었어요"); }
+      else { const n = ensureBlock(d, free); Object.assign(n, { keyword: row.keyword, detail: row.detail, tag: row.tag, goal_id: row.goal_id, status: "todo" }); queue("planner_blocks", n); toast(`${SLOTS[free]} 블럭으로 가져왔어요`); }
+      row.status = "moved"; row.moved_to = d;
+    } else { row.status = "skip"; }
+    queue("planner_blocks", row); repaintWiz(); return;
+  }
+  if (A.wtag) { const row = ensureBlock(d, Number(A.i)); row.tag = A.wtag; queue("planner_blocks", row); repaintWiz(); return; }
+  if (A.wcore) { const row = ensureBlock(d, Number(A.wcore)); row.tag = row.tag === "core" ? "normal" : "core"; queue("planner_blocks", row); repaintWiz(); return; }
+  if (A.wst) {
+    const i = Number(A.i), row = ensureBlock(d, i);
+    if (A.wst === "moved") { if (row.status !== "moved") await moveToTomorrow(row); }
+    else { row.status = row.status === A.wst ? "todo" : A.wst; row.moved_to = null; queue("planner_blocks", row); }
+    repaintWiz(); return;
+  }
+  switch (A.act) {
+    case "wiz-next": S.wiz.step++; repaintWiz(); break;
+    case "wiz-back": S.wiz.step--; repaintWiz(); break;
+    case "wiz-done": {
+      const dd = ensureDay(d);
+      if (S.wiz.kind === "am") { dd.planned_at = nowIso(); toast("좋아요, 오늘 6블럭 준비 완료!"); }
+      else { dd.reviewed_at = nowIso(); toast(`회고 완료 · ${streak()}일 연속이에요`); }
+      queue("planner_days", dd); closeModal(); paint(); break;
+    }
+  }
+}
 
 // ---------- 로그인 ----------
 function loginHtml(){
@@ -698,38 +900,51 @@ Ink.on(() => {
 
 // ---------- 이벤트 ----------
 const app = document.getElementById("app");
-app.addEventListener("input", e => {
+document.addEventListener("input", e => {
   const t = e.target;
   if (t.dataset.f && t.dataset.i != null) {
     const row = ensureBlock(S.day, Number(t.dataset.i));
     if (t.dataset.f === "goal_id") return;
     row[t.dataset.f] = t.value;
-    if (t.dataset.f === "keyword") t.closest(".blk").classList.toggle("empty", !t.value.trim());
+    if (t.dataset.f === "keyword" && t.closest(".blk")) t.closest(".blk").classList.toggle("empty", !t.value.trim());
     queue("planner_blocks", row); return;
   }
   if (t.dataset.day) { const d = ensureDay(S.day); d[t.dataset.day] = t.value; queue("planner_days", d); return; }
+  if (t.dataset.r && t.dataset.rid) {
+    const r = S.routines.find(x => x.id === t.dataset.rid); if (!r) return;
+    if (t.dataset.r === "slot") return;
+    r[t.dataset.r] = t.value; queue("planner_routines", r); return;
+  }
   if (t.dataset.g && t.dataset.gid) {
     const g = S.goals.find(x => x.id === t.dataset.gid); if (!g) return;
     if (t.dataset.g === "title") { g.title = t.value; queue("planner_goals", g); }
     if (t.dataset.g === "target") { g.target = t.value === "" ? null : Math.max(0, Math.min(42, parseInt(t.value) || 0)); queue("planner_goals", g); }
   }
 });
-app.addEventListener("change", e => {
+document.addEventListener("change", e => {
   const t = e.target;
   if (t.dataset.f === "goal_id") { const row = ensureBlock(S.day, Number(t.dataset.i)); row.goal_id = t.value || null; queue("planner_blocks", row); paintBlocks(); return; }
+  if (t.dataset.r === "slot") { const r = S.routines.find(x => x.id === t.dataset.rid); if (r) { r.slot = Number(t.value); queue("planner_routines", r); } return; }
   if (t.dataset.g === "parent_id") { const g = S.goals.find(x => x.id === t.dataset.gid); if (g) { g.parent_id = t.value || null; queue("planner_goals", g); paint(); } return; }
   if (t.dataset.g === "target") paintSoft();
 });
-app.addEventListener("keydown", e => {
+document.addEventListener("keydown", e => {
   if (e.target.id === "qa" && e.key === "Enter" && !e.isComposing) { e.preventDefault(); quickAdd(e.target.value); e.target.value = ""; }
   if (e.target.classList.contains("kw") && e.key === "Enter" && !e.isComposing) { e.preventDefault(); const n = e.target.closest(".blk").querySelector(".dt"); n && n.focus(); }
 });
-app.addEventListener("submit", async e => {
+document.addEventListener("submit", async e => {
   e.preventDefault();
   if (e.target.id === "login") {
     const btn = e.target.querySelector("button"); btn.disabled = true;
     const { error } = await sb.auth.signInWithPassword({ email: $("#em").value.trim(), password: $("#pw").value });
     btn.disabled = false; if (error) toast("로그인 실패: " + error.message);
+    return;
+  }
+  if (e.target.id === "rt-add") {
+    const v = e.target.querySelector("input").value.trim(); if (!v) return;
+    addRoutine({ keyword: v, slot: Number($("#rt-slot").value), dows: PRESETS[$("#rt-pre").value] });
+    openModal(routinesHtml()); const i = $("#rt-add input"); i && i.focus();
+    if (seedDay(S.day)) paintBlocks();
     return;
   }
   const f = e.target.closest(".addg"); if (f) { const i = f.querySelector("input"); addGoal(f.dataset.add, f.dataset.period, i.value); }
@@ -742,9 +957,18 @@ document.addEventListener("click", e => {
   if (A.ink) { const [k, c] = A.ink.split(":"); Ink.setTool(c ? { kind: k, color: c } : { kind: k }); return; }
   if (A.tag) { const row = ensureBlock(S.day, Number(A.i)); row.tag = A.tag; queue("planner_blocks", row); paintBlocks(); return; }
   if (A.st) { setStatus(Number(A.i), A.st); return; }
-  if (A.place) { placeInbox(A.place); return; }
-  if (A.unbox) { const d = ensureDay(S.day); d.inbox = (d.inbox || []).filter(x => x.id !== A.unbox); queue("planner_days", d); patchDay(); return; }
-  if (A.mood) { const d = ensureDay(S.day); d.mood = d.mood === Number(A.mood) ? null : Number(A.mood); queue("planner_days", d); patchDay(); return; }
+  if (A.place) { placeInbox(A.place); repaintWiz(); return; }
+  if (A.unbox) { const d = ensureDay(S.day); d.inbox = (d.inbox || []).filter(x => x.id !== A.unbox); queue("planner_days", d); patchDay(); repaintWiz(); return; }
+  if (A.mood) { const d = ensureDay(S.day); d.mood = d.mood === Number(A.mood) ? null : Number(A.mood); queue("planner_days", d); patchDay(); $$("#modal [data-mood]").forEach(b => b.classList.toggle("on", Number(b.dataset.mood) === d.mood)); return; }
+  if (A.wy || A.wtag || A.wcore || A.wst || ["wiz-next", "wiz-back", "wiz-done"].includes(A.act)) { wizAction(A, t); return; }
+  if (A.ract || A.rdow || A.rtag) {
+    const r = S.routines.find(x => x.id === A.rid); if (!r) return;
+    if (A.ract === "del") { if (!confirm(`'${r.keyword || "반복 블럭"}'을 지울까요? (이미 들어간 블럭은 그대로 있어요)`)) return; delRoutine(r.id).then(() => openModal(routinesHtml())); return; }
+    if (A.ract === "toggle") r.active = !r.active;
+    if (A.rdow) { const n = Number(A.rdow), set = new Set(r.dows || []); set.has(n) ? set.delete(n) : set.add(n); r.dows = [...set].sort(); }
+    if (A.rtag) r.tag = A.rtag;
+    queue("planner_routines", r); openModal(routinesHtml()); return;
+  }
   if (A.gdone) { const g = S.goals.find(x => x.id === A.gdone); if (g) { g.done = !g.done; queue("planner_goals", g); paint(); } return; }
   if (A.gdel) { const g = S.goals.find(x => x.id === A.gdel); if (g && confirm(`'${g.title}' 목표를 지울까요?`)) delGoal(g.id).then(paint); return; }
   if (A.month) { S.goalMonth = A.month; loadMonth(A.month).catch(() => {}).then(paint); return; }
@@ -767,11 +991,15 @@ document.addEventListener("click", e => {
     case "toggle": { const i = Number(A.i); S.open.has(i) ? S.open.delete(i) : S.open.add(i); t.closest(".blk").classList.toggle("open"); break; }
     case "note": S.noteOpen = !S.noteOpen; LS.set("b6:noteOpen", S.noteOpen); paint(); break;
     case "settings": S.modal = "settings"; openModal(settingsHtml()); break;
-    case "coach": S.modal = "coach"; openModal(coachHtml()); setTimeout(() => $("#coach-in") && $("#coach-in").focus(), 50); break;
+    case "coach": if (S.modal === "wiz") S.wizBack = S.wiz; S.modal = "coach"; openModal(coachHtml()); setTimeout(() => $("#coach-in") && $("#coach-in").focus(), 50); break;
     case "askcoach": { const v = $("#coach-in").value.trim(); if (!v) { toast("할 일을 적어 주세요"); return; } S.coach = null; askCoach(v); break; }
     case "applyall": if (confirm("완료한 블럭을 빼고 오늘 블럭을 AI 배분으로 바꿀까요?")) applyCoach(true); break;
     case "applyempty": applyCoach(false); break;
-    case "close": closeModal(); break;
+    case "close": { const was = S.modal; closeModal(); if (was === "wiz" || was === "routines") paint(); break; }
+    case "routines": S.modal = "routines"; openModal(routinesHtml()); break;
+    case "tpl-save": saveTemplate(); break;
+    case "wiz-am": openWiz("am"); break;
+    case "wiz-pm": openWiz("pm"); break;
     case "local": S.local = true; LS.set("b6:mode", "local"); start(); break;
     case "logout": closeModal(); if (S.local) { S.local = false; LS.set("b6:mode", ""); paint(); } else sb.auth.signOut(); break;
   }
@@ -779,7 +1007,7 @@ document.addEventListener("click", e => {
 document.addEventListener("keydown", e => {
   const typing = e.target.matches && e.target.matches("input,textarea,select");
   if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "z" && !typing && S.view === "day") { e.preventDefault(); e.shiftKey ? Ink.redo() : Ink.undo(); }
-  if (e.key === "Escape" && S.modal) closeModal();
+  if (e.key === "Escape" && S.modal) { const was = S.modal; closeModal(); if (was === "wiz" || was === "routines") paint(); }
 });
 
 // 드래그 앤 드롭으로 블럭 순서 바꾸기 (맥)
@@ -801,6 +1029,7 @@ async function route(){
   if (S.user || S.local) {
     paint();
     try { await loadAround(S.day); } catch (e) { toast("불러오지 못했어요: " + e.message); }
+    seedVisible();
   }
   paint();
   if (S.view === "day") scrollTo(0, 0);
@@ -819,11 +1048,15 @@ document.addEventListener("visibilitychange", () => {
 function rollDay(){ if (S.autoDay && S.view === "day" && S.day !== today()) { S.day = today(); route(); } }
 setInterval(rollDay, 60000);
 
+function seedVisible(){
+  if (S.view === "week") { const mon = monday(S.day); for (let i = 0; i < 7; i++) seedDay(addD(mon, i)); }
+  else if (S.view === "day") seedDay(S.day);
+}
 // ---------- 시작 ----------
 async function start(){
   S.ready = true;
-  if (S.local) { S.user = null; await loadGoals(); route(); return; }
-  await Promise.all([loadGoals().catch(() => {}), flush()]);
+  if (S.local) { S.user = null; await Promise.all([loadGoals(), loadRoutines()]); route(); return; }
+  await Promise.all([loadGoals().catch(() => {}), loadRoutines().catch(() => {}), flush()]);
   subscribe();
   route();
 }
@@ -836,7 +1069,7 @@ async function start(){
   sb.auth.onAuthStateChange((ev, session) => {
     const u = session ? session.user : null;
     if (ev === "SIGNED_IN" && u && (!S.user || S.user.id !== u.id)) { S.user = u; S.local = false; LS.set("b6:mode", ""); S.months.clear(); S.blocks = {}; S.days = {}; start(); }
-    if (ev === "SIGNED_OUT") { S.user = null; if (channel) { sb.removeChannel(channel); channel = null; } S.blocks = {}; S.days = {}; S.goals = []; S.months.clear(); paint(); }
+    if (ev === "SIGNED_OUT") { S.user = null; if (channel) { sb.removeChannel(channel); channel = null; } S.blocks = {}; S.days = {}; S.goals = []; S.routines = []; S.months.clear(); paint(); }
   });
 })();
 paint();
