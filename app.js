@@ -1,5 +1,5 @@
 // Inkday — 하루 6블럭 하이브리드 플래너 (아이폰·아이패드·맥 실시간 동기화)
-import { Ink, attach, setShield, initShield, BRUSHES, TOKEN_HEX, colorCss, strokeSvg } from "./ink.js?v=8";
+import { Ink, attach, setShield, initShield, BRUSHES, TOKEN_HEX, colorCss, strokeSvg } from "./ink.js?v=9";
 
 const CFG = window.MONEYBOOK_CONFIG || {};
 const sb = CFG.supabaseUrl && window.supabase ? window.supabase.createClient(CFG.supabaseUrl, CFG.supabaseAnonKey, { auth: { persistSession: true, autoRefreshToken: true } }) : null;

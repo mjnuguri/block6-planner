@@ -8,8 +8,8 @@ const R = 1000;                        // 그릴 때 쓰는 기준 폭 (viewBox)
 const PENS = { pen: { w: 0.0042 }, hl: { w: 0.022 } };
 // 손글씨 보정 강도: 0 끄기(펜 끝 그대로) · 1 약하게(기본) · 2 강하게(예전 값)
 const SMOOTH = [
-  { smoothing: 0.18, streamline: 0.02, thinning: 0.5, eps: 0 },
-  { smoothing: 0.32, streamline: 0.12, thinning: 0.55, eps: 0.0003 },
+  { smoothing: 0.35, streamline: 0.04, thinning: 0.5, eps: 0 },
+  { smoothing: 0.5, streamline: 0.16, thinning: 0.55, eps: 0.0003 },
   { smoothing: 0.55, streamline: 0.42, thinning: 0.62, eps: 0.0011 },
 ];
 // 펜 종류 (획마다 b로 저장 → 어느 기기에서든 같은 촉감으로 보여요)
@@ -105,12 +105,32 @@ export function simplify(p, ar, eps = 0.0011){
   return p.filter((_, i) => keep[i]);
 }
 
+// 점 사이 채우기 (Catmull-Rom 곡선)
+// 아이패드 Safari는 펜슬 움직임을 화면 주사율로만 알려줘서, 빨리 쓰면 점이 듬성듬성해 꺾인 선처럼 보여요.
+// 점 사이를 부드러운 곡선으로 채워 펜 끝 위치는 그대로 두고 매끄럽게 이어 줘요. 필압은 일정하게 이어 줘요.
+function upsample(p, step){
+  if (p.length < 3) return p;
+  const out = [p[0]];
+  for (let i = 0; i < p.length - 1; i++) {
+    const p0 = p[i - 1] || p[i], p1 = p[i], p2 = p[i + 1], p3 = p[i + 2] || p2;
+    const d = Math.hypot(p2[0] - p1[0], p2[1] - p1[1]), m = Math.min(12, Math.floor(d / step));
+    for (let k = 1; k <= m; k++) {
+      const t = k / (m + 1), t2 = t * t, t3 = t2 * t;
+      const cr = j => 0.5 * (2 * p1[j] + (p2[j] - p0[j]) * t + (2 * p0[j] - 5 * p1[j] + 4 * p2[j] - p3[j]) * t2 + (3 * p1[j] - p0[j] - 3 * p2[j] + p3[j]) * t3);
+      out.push([cr(0), cr(1), p1[2] + (p2[2] - p1[2]) * t]);
+    }
+    out.push(p2);
+  }
+  return out;
+}
+
 // 획 하나 → SVG path
 function pathOf(s, ar) {
   const H = R / ar;
-  const pts = s.p.map(q => [q[0] * R, q[1] * H, q[2] ?? 0.5]);
   const hl = s.t === "hl", sm = SMOOTH[s.sm ?? 2] || SMOOTH[2];   // sm 없는 예전 획은 예전 모양 그대로
   const B = !hl && BRUSHES[s.b], size = (s.w || PENS[s.t || "pen"].w) * R * (B ? B.k : 1);
+  const raw = s.p.map(q => [q[0] * R, q[1] * H, q[2] ?? 0.5]);
+  const pts = s.sm == null ? raw : upsample(raw, Math.max(1.2, size * 0.3));
   const outline = getStroke(pts, {
     size,
     thinning: hl ? 0 : B ? B.thin : sm.thinning, smoothing: hl ? 0.5 : sm.smoothing, streamline: hl ? 0.6 : sm.streamline,
@@ -191,7 +211,9 @@ export function attach(el, { key, doc, ar, onChange }) {
       if (!cur) continue;
       const l = cur.p[cur.p.length - 1];
       if (Math.abs(l[0] - x) < 0.0002 && Math.abs(l[1] - y) < 0.0002) continue;
-      cur.p.push([r4(x), r4(y), r4(cur.pr ? (ev.pressure || 0.5) : 0.5)]);
+      // 펜슬 필압이 순간적으로 튀면 굵기가 뚝뚝 바뀌어 보여요 → 살짝 평균 내요
+      const pz = cur.pr ? l[2] * 0.55 + (ev.pressure || l[2]) * 0.45 : 0.5;
+      cur.p.push([r4(x), r4(y), r4(pz)]);
     }
     if (cur) curPath.setAttribute("d", pathOf(cur, ar));
   };
