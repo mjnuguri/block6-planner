@@ -209,6 +209,7 @@ let flushT = null, obT = null;
 const saveOB = () => { clearTimeout(obT); obT = setTimeout(() => LS.set("b6:outbox2", OB), 300); };
 function schedule(ms = 650){ clearTimeout(flushT); flushT = setTimeout(flush, ms); }
 function queue(table, row){
+  if (document.getElementById("startcl")) { clearTimeout(clT); clT = setTimeout(paintStart, 400); }
   if (S.local) { LOCAL.save(table, { ...row, updated_at: new Date().toISOString() }); setSync("saved"); return; }
   const k = kOf(table, row);
   OB[k] = { table, row, base: OB[k] ? OB[k].base : (BASE[k] || null), at: Date.now() };
@@ -547,6 +548,7 @@ function dayHeadHtml(){
     <div class="ring" style="--p:${ring}" title="완료 ${st.done}/${st.planned}"><b>${st.done}<small>/${st.planned || 6}</small></b></div>
     <button class="btn ai" data-act="coach">✦ AI 코치</button>
   </div>
+  <div id="startcl">${startClHtml()}</div>
   <div id="ritual">${ritualHtml()}</div>
   <div id="dday">${ddayHtml()}</div>
   <div id="recall">${recallHtml()}</div>
@@ -822,6 +824,7 @@ function settingsHtml(){
     <div class="row"><span>마우스·손가락 필기</span><button class="chip${Ink.mode ? " on" : ""}" data-act="inkmode">${Ink.mode ? "켜짐" : "꺼짐"}</button></div>
     <div class="row"><span>손글씨 보정<br><small class="note">낮을수록 펜 끝 그대로 · 새로 쓰는 획부터 적용돼요</small></span><span>${[["끄기", 0], ["약하게", 1], ["강하게", 2]].map(([t, v]) => `<button class="chip${Ink.smooth === v ? " on" : ""}" data-smooth="${v}">${t}</button>`).join(" ")}</span></div>
     <div class="row"><span>펜슬 글씨를 글자로 바꾸지 않기<br><small class="note">아이패드 손글씨 입력(Scribble)이 필기를 가로채지 않게 해요</small></span><button class="chip${Ink.shield ? " on" : ""}" data-act="shield">${Ink.shield ? "켜짐" : "꺼짐"}</button></div>
+    <div class="row"><span>처음 시작 안내</span><span><button class="chip" data-act="onb">다시 보기</button> <button class="chip${LS.get("b6:cl-off", 0) ? "" : " on"}" data-act="cl-toggle">체크리스트 ${LS.get("b6:cl-off", 0) ? "꺼짐" : "켜짐"}</button></span></div>
     <p class="note">애플펜슬은 언제나 바로 써져요. 손바닥이 닿는 건 무시하고, 손가락으로는 화면을 넘길 수 있어요.</p>
     <div class="row"><span></span><span>${S.local ? `<button class="btn" data-act="logout">로그인하기</button>` : `<button class="btn" data-act="logout">로그아웃</button>`} <button class="btn primary" data-act="close">닫기</button></span></div>`;
 }
@@ -1087,7 +1090,7 @@ function patchDay(){
   $$("[data-day]").forEach(el => { if (el !== document.activeElement && el.value !== (d[el.dataset.day] || "")) el.value = d[el.dataset.day] || ""; });
   $$("[data-mood]").forEach(b => b.classList.toggle("on", Number(b.dataset.mood) === d.mood));
   const ib = $("#inbox"); if (ib) ib.innerHTML = inboxHtml();
-  paintRecall(); paintDday();
+  paintRecall(); paintDday(); paintStart();
   $$('.sheet[data-ink="day"], .sheet[data-ink="note"]').forEach(s => s._ink && s._ink.setDoc(s.dataset.ink === "day" ? d.ink : d.note_ink));
 }
 function mountInk(root = document){
@@ -1954,6 +1957,7 @@ function quizRunHtml(){
   </div>`;
 }
 function quizDoneHtml(){
+  LS.set("b6:did-quiz", 1);
   const Q = S.quiz, n = Q.qs.length, ok = Q.res.filter(x => x && x.ok).length, wrong = n - ok;
   const solved = Q.mode === "retry" ? Q.qs.filter(q => { const w = S.wrongs.find(x => x.id === q.wid); return w && w.status === "done"; }).length : 0;
   return `<div class="qz">
@@ -2277,6 +2281,124 @@ async function pdfQuiz(span){
   makeQuiz({ kind: "pdf", text, images: shots.map(x => x.img), topic: `${b.title} p.${from}${to > from ? `–${to}` : ""}`, sj: b.subject_id }, S.qzN || 5);
 }
 
+// ---------- 온보딩 ----------
+// 처음 연 사람에게: ① 이 앱이 뭘 하는지 ② 과목·시험 ③ 집중 방식 ④ 오늘 첫 블럭 ⑤ 기기 설정 — 2분이면 바로 공부를 시작할 수 있게.
+// 그 다음엔 오늘 화면의 '시작 체크리스트'가 핵심 기능을 하나씩 직접 해 보게 이끌어요.
+const ONB_N = 6, UNITS = ["쪽", "강", "문제", "단원", "회독"];
+function onbNew(){ return { step: 0, sj: [{ name: "", exam: "", date: "", total: "", unit: "쪽" }], plen: LS.get("b6:plen", [25, 5]).join(","), tmode: LS.get("b6:tmode", "free"), slot: Math.min(5, Math.max(0, Math.floor((new Date().getHours() - 6) / 3))), fsj: 0, kw: "" }; }
+function openOnb(){ S.onb = S.onb || onbNew(); S.modal = "onb"; openModal(onbHtml()); $(".mbox").classList.add("wz", "onbbox"); const f = $(".mbox input:not([type=date])"); f && S.onb.step === 1 && !S.onb.sj[0].name && f.focus(); }
+function onbRead(){
+  const O = S.onb; if (!O) return;
+  $$("[data-onbsj]").forEach(el => { const [i, k] = el.dataset.onbsj.split(":"); if (O.sj[i]) O.sj[i][k] = el.value; });
+  const kw = $("#onb-kw"); if (kw) O.kw = kw.value;
+  const sl = $("#onb-slot"); if (sl) O.slot = Number(sl.value);
+  const fs = $("#onb-fsj"); if (fs) O.fsj = Number(fs.value);
+}
+const onbSubjects = () => S.onb.sj.filter(x => x.name.trim());
+function onbHtml(){
+  const O = S.onb, st = O.step;
+  const dots = `<div class="onb-dots">${Array.from({ length: ONB_N }, (_, i) => `<i class="${i === st ? "on" : i < st ? "done" : ""}"></i>`).join("")}</div>`;
+  const nav = (next = "다음", skip) => `<div class="onb-nav">${st ? `<button class="btn ghost" data-act="onb-prev">‹ 이전</button>` : `<button class="btn ghost" data-act="onb-skip">건너뛰기</button>`}<span class="grow"></span>${skip ? `<button class="btn ghost" data-act="onb-next" data-skip="1">${skip}</button>` : ""}<button class="btn primary" data-act="onb-next">${next}</button></div>`;
+  let body = "";
+  if (st === 0) body = `<div class="onb-hero"><span class="mark big">${MARK}</span><h2>${APP_NAME}에 오신 걸 환영해요</h2><p>일정을 빽빽하게 채우는 플래너가 아니라,<br><b>같은 시간을 공부해도 더 많이 남게</b> 돕는 플래너예요.</p></div>
+    <div class="onb-loop">
+      <div><span>▦</span><b>계획</b><small>하루를 6블럭으로 나누고 <br>꼭 지킬 ★코어 하나</small></div><i>›</i>
+      <div><span>⏱</span><b>집중</b><small>타이머로 순공 시간을 재고 <br>딴짓과 집중도를 기록</small></div><i>›</i>
+      <div><span>🔁</span><b>기억</b><small>간격 복습 · AI 퀴즈 · <br>오답노트로 다시 꺼내기</small></div>
+    </div>
+    <p class="note center">2분이면 시작 준비가 끝나요. 나중에 설정에서 언제든 바꿀 수 있어요.</p>${nav("시작하기")}`;
+  else if (st === 1) body = `<h2>📚 무엇을 준비하고 있나요?</h2><p class="note">과목과 시험 날짜, 범위를 넣으면 <b>D-day</b>와 <b>하루에 해야 할 양</b>을 계산해 줘요. 과목만 적어도 괜찮아요.</p>
+    <div class="onb-sj">${O.sj.map((x, i) => `<div class="onb-sjr">
+      <input data-onbsj="${i}:name" value="${esc(x.name)}" placeholder="과목 (예: 정보처리기사, 영어)" maxlength="30">
+      <input data-onbsj="${i}:exam" value="${esc(x.exam)}" placeholder="시험 이름 (예: 정보처리기사 필기)" maxlength="40">
+      <label><small>시험일</small><input type="date" data-onbsj="${i}:date" value="${esc(x.date)}" min="${today()}"></label>
+      <label><small>전체 범위</small><span><input type="number" inputmode="numeric" min="0" data-onbsj="${i}:total" value="${esc(x.total)}" placeholder="600"><select data-onbsj="${i}:unit">${UNITS.map(u => `<option${x.unit === u ? " selected" : ""}>${u}</option>`).join("")}</select></span></label>
+      ${O.sj.length > 1 ? `<button class="x" data-onbdel="${i}" aria-label="빼기">×</button>` : ""}</div>`).join("")}</div>
+    ${O.sj.length < 4 ? `<button class="chip" data-act="onb-addsj">＋ 과목 더</button>` : ""}
+    ${nav("다음", "나중에 할게요")}`;
+  else if (st === 2) body = `<h2>⏱ 어떻게 집중할까요?</h2><p class="note">블럭의 ▶를 누르면 타이머가 돌아요. 끝나면 집중이 어땠는지 한 번 눌러 남기고, 그게 쌓이면 <b>언제·얼마나 길게</b> 공부할 때 잘 되는지 알려드려요.</p>
+    <div class="onb-opt"><b>타이머 방식</b><div>${[["free", "자유", "끝날 때 직접 멈춰요"], ["pomo", "🍅 뽀모도로", "정해진 시간마다 쉬어요"]].map(([v, t, d]) => `<button class="onb-card${O.tmode === v ? " on" : ""}" data-onbt="${v}"><b>${t}</b><small>${d}</small></button>`).join("")}</div></div>
+    <div class="onb-opt"><b>한 번에 집중하는 길이</b><div>${[["25,5", "25분 + 5분", "처음이거나 집중이 짧을 때"], ["50,10", "50분 + 10분", "대부분의 시험 공부"], ["90,20", "90분 + 20분", "깊게 파고드는 공부"]].map(([v, t, d]) => `<button class="onb-card${O.plen === v ? " on" : ""}" data-onbp="${v}"><b>${t}</b><small>${d}</small></button>`).join("")}</div>
+    <p class="note">모르겠으면 25분으로 시작해 보세요. 일주일 쓰고 나면 주간 화면에서 길이별 집중도를 비교해 줘요.</p></div>
+    ${nav()}`;
+  else if (st === 3) { const sjs = onbSubjects(); body = `<h2>▦ 오늘 첫 블럭을 만들어 볼까요?</h2><p class="note">하루는 <b>오전·오후·저녁 × 2 = 6블럭</b>이에요. 블럭 하나엔 할 일 하나만, 짧은 키워드로 적어요.</p>
+    <div class="onb-blk">
+      <label><small>언제</small><select id="onb-slot">${SLOTS.map((t, i) => `<option value="${i}"${O.slot === i ? " selected" : ""}>${t}</option>`).join("")}</select></label>
+      ${sjs.length ? `<label><small>과목</small><select id="onb-fsj">${sjs.map((x, i) => `<option value="${i}"${O.fsj === i ? " selected" : ""}>● ${esc(x.name)}</option>`).join("")}<option value="-1"${O.fsj === -1 ? " selected" : ""}>과목 없음</option></select></label>` : ""}
+      <label class="grow"><small>무엇을</small><input id="onb-kw" value="${esc(O.kw)}" placeholder="${sjs.length ? `${esc(sjs[0].name)} 1단원 읽기` : "예: 영단어 Day 1"}" maxlength="40"></label>
+    </div>
+    <p class="note">이 블럭이 오늘의 <b>★코어</b>가 돼요. 오늘 하나만 지킨다면 이것!</p>
+    ${nav("만들기", "건너뛰기")}`; }
+  else if (st === 4) body = `<h2>📱 이 기기에 맞게</h2>
+    <div class="onb-tips">
+      ${isIOS() && !standalone() ? `<div><span>⬆︎</span><p><b>홈 화면에 추가</b>하면 앱처럼 열리고 알림도 받을 수 있어요.<br><small>사파리 아래 공유 버튼 → '홈 화면에 추가'</small></p></div>` : ""}
+      <div><span>🔔</span><p><b>알림</b> — 아침 계획 · 저녁 회고 · 블럭 시작 · 뽀모도로 끝을 알려 줘요.</p><button class="chip" data-act="notify">켜기</button></div>
+      <div><span>✎</span><p><b>애플펜슬</b>은 어디서든 바로 써져요. 손바닥은 무시하고, 손가락으로는 화면을 넘겨요.${layout() !== "phone" ? "<br><small>마우스로 쓰려면 위쪽 ✍︎ 버튼을 켜요.</small>" : ""}</p></div>
+      ${S.local ? `<div><span>☁︎</span><p><b>지금은 이 기기에만 저장</b>돼요. 로그인하면 아이폰·아이패드·맥이 실시간으로 맞춰져요.</p></div>` : `<div><span>☁︎</span><p>같은 계정으로 다른 기기에서 열면 <b>실시간으로 맞춰져요</b>.</p></div>`}
+    </div>${nav()}`;
+  else { const sjs = onbSubjects(); body = `<div class="onb-hero"><span class="onb-big">🎉</span><h2>준비 끝!</h2><p>${[sjs.length ? `과목 <b>${sjs.map(x => esc(x.name)).join(", ")}</b>` : "", `<b>${O.plen.replace(",", "분 + ")}분</b> ${O.tmode === "pomo" ? "뽀모도로" : "자유 타이머"}`, O.kw.trim() ? `오늘 ${SLOTS[O.slot]}에 <b>★ ${esc(O.kw.trim())}</b>` : ""].filter(Boolean).join(" · ")}</p></div>
+    <p class="note center">오늘 화면 맨 위의 <b>시작 체크리스트</b>가 나머지 기능(복습 · AI 퀴즈 · PDF 교재 · 회고)을 하나씩 안내해 줘요.</p>
+    <div class="onb-nav"><button class="btn ghost" data-act="onb-prev">‹ 이전</button><span class="grow"></span><button class="btn primary" data-act="onb-done">공부 시작하기</button></div>`; }
+  return `${dots}<div class="onb">${body}</div>`;
+}
+function onbFinish(){
+  const O = S.onb; if (!O) return;
+  const made = onbSubjects().map(x => addSubject({ name: x.name.trim().slice(0, 30), exam_name: x.exam.trim(), exam_date: x.date || null, total_units: Math.max(0, Number(x.total) || 0), unit_label: x.unit || "쪽" }));
+  LS.set("b6:plen", O.plen.split(",").map(Number)); LS.set("b6:tmode", O.tmode);
+  if (O.kw.trim()) {
+    const b = ensureBlock(today(), O.slot);
+    if (!b.keyword.trim()) { b.keyword = O.kw.trim().slice(0, 40); b.tag = "core"; if (made[O.fsj]) b.subject_id = made[O.fsj].id; queue("planner_blocks", b); }
+    else toast(`${SLOTS[O.slot]}엔 이미 블럭이 있어서 그대로 뒀어요`);
+  }
+  LS.set("b6:onb", 1); LS.set("b6:cl-off", 0);
+  S.onb = null; closeModal();
+  if (S.view !== "day" || S.day !== today()) location.hash = "#/"; else paint();
+  toast("좋아요! 첫 블럭의 ▶를 눌러 시작해 보세요");
+}
+// 이미 쓰던 사람에겐 안내를 띄우지 않아요
+function isNewUser(){
+  return !S.subjects.length && !S.goals.length && !S.routines.length && !S.recalls.length && !S.books.length
+    && !Object.values(S.blocks).some(a => a.some(b => b && b.keyword.trim()));
+}
+function maybeOnb(){
+  if (LS.get("b6:onb", 0)) return;
+  if (!isNewUser()) { LS.set("b6:onb", 1); LS.set("b6:cl-off", LS.get("b6:cl-off", 1)); return; }
+  S.onb = onbNew(); openOnb();
+}
+// 시작 체크리스트: 직접 해 보면 저절로 체크돼요
+function clItems(){
+  const bl = Object.values(S.blocks).flat().filter(Boolean), ss = bl.flatMap(b => sess(b));
+  return [
+    ["sj", "📚", "과목·시험 등록", "D-day와 하루 분량 계산", !!S.subjects.length, `data-act="subjects"`],
+    ["blk", "▦", "블럭에 과목 붙이기", "공부 시간이 과목별로 쌓여요", bl.some(b => b.subject_id), `data-cl="blk"`],
+    ["timer", "⏱", "타이머로 한 번 집중", "블럭의 ▶ → 순공 시간", ss.some(x => x.e), `data-cl="timer"`],
+    ["rate", "🙂", "집중도 남기기", "끝날 때 한 번 탭", ss.some(x => x.f), `data-cl="timer"`],
+    ["recall", "🔁", "복습 하나 넣기", "1·3·7·14·30일에 다시", !!S.recalls.length, `data-cl="recall"`],
+    ["quiz", "✦", "AI 퀴즈 풀어 보기", "필기·메모로 문제 만들기", !!LS.get("b6:did-quiz", 0) || !!S.wrongs.length, `data-act="quiz"`],
+    ["book", "📖", "PDF 교재 올리기", "교재 위에 바로 필기", !!S.books.length, `data-cl="book"`],
+    ["pm", "☾", "저녁 회고 한 번", "오늘을 3분 돌아보기", Object.values(S.days).some(d => d && d.reviewed_at), `data-act="wiz-pm"`],
+  ];
+}
+function startClHtml(){
+  if (LS.get("b6:cl-off", 0) || S.day !== today() || !LS.get("b6:onb", 0)) return "";
+  const it = clItems(), n = it.filter(x => x[4]).length;
+  if (n === it.length) return `<section class="card scl done"><div class="scl-h"><b>🎉 시작 체크리스트 완료!</b><span class="grow"></span><button class="chip" data-act="cl-off">닫기</button></div><p class="note">핵심 기능을 다 써 봤어요. 이제 주간 화면에서 순공 · 집중도 · 복습 흐름을 확인해 보세요.</p></section>`;
+  const next = it.find(x => !x[4]);
+  return `<section class="card scl"><div class="scl-h"><b>🚀 시작 체크리스트</b><small>${n}/${it.length}</small><span class="grow"></span><button class="ib" data-act="cl-off" title="숨기기 (설정에서 다시 켤 수 있어요)" aria-label="숨기기">×</button></div>
+    <div class="scl-bar"><i style="width:${n / it.length * 100}%"></i></div>
+    <div class="scl-l">${it.map(([k, e, t, d, ok, a]) => `<button class="scl-i${ok ? " ok" : ""}${next && next[0] === k ? " nx" : ""}" ${a}><span>${ok ? "✓" : e}</span><b>${t}</b><small>${d}</small></button>`).join("")}</div></section>`;
+}
+let clT;
+function paintStart(){ const el = $("#startcl"); if (el) el.innerHTML = startClHtml(); }
+function clGo(k){
+  if (k === "blk" || k === "timer") {
+    const el = $("#blocks"); if (el) el.scrollIntoView({ behavior: "smooth", block: "start" });
+    toast(k === "blk" ? "블럭을 누르면 과목을 고를 수 있어요" : "할 일이 적힌 블럭의 ▶를 눌러 타이머를 시작해요"); return;
+  }
+  if (k === "recall") { const r = $("#recall"); if (r) { r.scrollIntoView({ behavior: "smooth", block: "center" }); const i = r.querySelector("input"); i && setTimeout(() => i.focus(), 400); } return; }
+  if (k === "book") location.hash = "#/books";
+}
+
 // ---------- 이벤트 ----------
 const app = document.getElementById("app");
 document.addEventListener("input", e => {
@@ -2398,6 +2520,10 @@ document.addEventListener("click", e => {
   if (A.qa != null && S.quiz) { answerQuiz(A.qa); return; }
   if (A.qself != null && S.quiz) { if (A.qself === "skip") { S.quiz.pend = ""; answerQuiz("", false); } else answerQuiz(S.quiz.pend, A.qself === "1"); return; }
   if (A.qzn) { S.qzN = Number(A.qzn); openQuiz(); return; }
+  if (A.onbt) { onbRead(); S.onb.tmode = A.onbt; openOnb(); return; }
+  if (A.onbp) { onbRead(); S.onb.plen = A.onbp; openOnb(); return; }
+  if (A.onbdel) { onbRead(); S.onb.sj.splice(Number(A.onbdel), 1); openOnb(); return; }
+  if (A.cl) { clGo(A.cl); return; }
   if (A.qzn2) { S.qzN = Number(A.qzn2); $$("[data-qzn2]").forEach(x => x.classList.toggle("on", x.dataset.qzn2 === A.qzn2)); return; }
   if (A.pdfq) { closeModal(); pdfQuiz(Number(A.pdfq)); return; }
   if (A.bkdel) { delBook(A.bkdel); return; }
@@ -2486,12 +2612,22 @@ document.addEventListener("click", e => {
     case "askcoach": { const v = $("#coach-in").value.trim(); if (!v) { toast("할 일을 적어 주세요"); return; } S.coach = null; askCoach(v); break; }
     case "applyall": if (confirm("완료한 블럭을 빼고 오늘 블럭을 AI 배분으로 바꿀까요?")) applyCoach(true); break;
     case "applyempty": applyCoach(false); break;
-    case "close": { const was = S.modal; closeModal(); if (was === "wiz" || was === "routines" || was === "subjects") paint(); break; }
+    case "close": { const was = S.modal; closeModal(); if (was === "onb") { LS.set("b6:onb", 1); S.onb = null; } else if (S.onb) { openOnb(); break; } if (was === "wiz" || was === "routines" || was === "subjects" || was === "onb") paint(); break; }
     case "focus": S.focus = true; S.focusId = A.id; paintFocus(); break;
     case "focus-x": S.focus = false; paintFocus(); break;
     case "brk-x": S.brk = null; refreshHud(); paintFocus(); tick(true); break;
     case "routines": S.modal = "routines"; openModal(routinesHtml()); break;
     case "subjects": S.modal = "subjects"; openModal(subjectsHtml()); break;
+    case "onb": closeModal(); S.onb = onbNew(); openOnb(); break;
+    case "onb-next": { onbRead(); const O = S.onb; if (A.skip && O.step === 1) O.sj = [{ name: "", exam: "", date: "", total: "", unit: "쪽" }]; if (A.skip && O.step === 3) O.kw = "";
+      if (O.step === 3 && !A.skip && !O.kw.trim()) { toast("무엇을 할지 짧게 적어 주세요 (또는 건너뛰기)"); $("#onb-kw") && $("#onb-kw").focus(); break; }
+      O.step = Math.min(ONB_N - 1, O.step + 1); openOnb(); break; }
+    case "onb-prev": onbRead(); S.onb.step = Math.max(0, S.onb.step - 1); openOnb(); break;
+    case "onb-skip": LS.set("b6:onb", 1); S.onb = null; closeModal(); paint(); toast("오늘 화면의 시작 체크리스트로 천천히 둘러봐요"); break;
+    case "onb-addsj": onbRead(); S.onb.sj.push({ name: "", exam: "", date: "", total: "", unit: "쪽" }); openOnb(); break;
+    case "onb-done": onbRead(); onbFinish(); break;
+    case "cl-off": LS.set("b6:cl-off", 1); paintStart(); toast("설정 → 처음 시작 안내에서 다시 켤 수 있어요"); break;
+    case "cl-toggle": LS.set("b6:cl-off", LS.get("b6:cl-off", 0) ? 0 : 1); LS.set("b6:onb", 1); openModal(settingsHtml()); paintStart(); break;
     case "rd-zoom": { S.bookZoom = Math.max(1, Math.min(2.5, Math.round(((S.bookZoom || 1) + Number(A.z) * 0.25) * 100) / 100)); const box = $("#rd-pages"); if (box) { const cur = S.reader && S.reader.cur; box.style.setProperty("--zw", S.bookZoom); $$(".pg", box).forEach(el => { el._w = 0; }); S.reader && S.reader.io && $$(".pg", box).forEach(el => { S.reader.io.unobserve(el); S.reader.io.observe(el); }); if (cur) rdGo(cur); } break; }
     case "pdf-quiz": { S.modal = "pdfq"; openModal(`<h2>✦ 교재로 AI 퀴즈</h2><p class="note">지금 보는 쪽의 글자와 필기(밑줄·메모 포함)를 AI가 읽고 문제를 내요.</p><div class="qz-cnt"><span>문제 수</span>${[5, 10].map(n => `<button class="chip${(S.qzN || 5) === n ? " on" : ""}" data-qzn2="${n}">${n}문제</button>`).join("")}</div><div class="pdfq"><button class="btn ai" data-pdfq="1">이 쪽 (p.${S.reader ? S.reader.cur : 1})</button><button class="btn" data-pdfq="2">이 쪽 + 다음 쪽</button><button class="btn" data-pdfq="3">3쪽 (p.${S.reader ? S.reader.cur : 1}~)</button></div><div class="row"><span></span><button class="btn" data-act="close">닫기</button></div>`); break; }
     case "pdf-recall": {
@@ -2583,10 +2719,11 @@ function seedVisible(){
 // ---------- 시작 ----------
 async function start(){
   S.ready = true;
-  if (S.local) { S.user = null; await Promise.all([loadGoals(), loadRoutines(), loadSubjects(), loadRecalls(), loadWrongs(), loadBooks()]); route(); return; }
+  if (S.local) { S.user = null; await Promise.all([loadGoals(), loadRoutines(), loadSubjects(), loadRecalls(), loadWrongs(), loadBooks()]); await route(); maybeOnb(); return; }
   await Promise.all([loadGoals().catch(() => {}), loadRoutines().catch(() => {}), loadSubjects().catch(() => {}), loadRecalls().catch(() => {}), loadWrongs().catch(() => {}), loadBooks().catch(() => {}), flush()]);
   subscribe();
-  route();
+  await route();
+  maybeOnb();
 }
 (async () => {
   initShield();
