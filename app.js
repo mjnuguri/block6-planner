@@ -701,6 +701,7 @@ function settingsHtml(){
     <p>${S.local ? "이 기기에만 저장하는 모드예요." : `로그인: <b>${esc(S.user && S.user.email)}</b><br><span class="note">아이폰·아이패드·맥에서 같은 계정으로 열면 실시간으로 맞춰져요.</span>`}</p>
     <div class="row"><span>화면</span><span><button class="chip${document.documentElement.dataset.theme !== "dark" ? " on" : ""}" data-theme="paper">종이</button> <button class="chip${document.documentElement.dataset.theme === "dark" ? " on" : ""}" data-theme="dark">다크</button></span></div>
     <div class="row"><span>반복 블럭 · 요일별 틀</span><button class="chip" data-act="routines">관리하기</button></div>
+    <div class="row"><span>🔔 알림<br><small class="note">아침 계획 · 저녁 회고 · 블럭 시작 · 뽀모도로</small></span><button class="chip" data-act="notify">설정하기</button></div>
     <div class="row"><span>블럭 타이머</span><span><button class="chip${LS.get("b6:tmode", "free") !== "pomo" ? " on" : ""}" data-tmode="free">자유</button> <button class="chip${LS.get("b6:tmode", "free") === "pomo" ? " on" : ""}" data-tmode="pomo">🍅 뽀모도로 25·5</button></span></div>
     <div class="row"><span>마우스·손가락 필기</span><button class="chip${Ink.mode ? " on" : ""}" data-act="inkmode">${Ink.mode ? "켜짐" : "꺼짐"}</button></div>
     <div class="row"><span>손글씨 보정<br><small class="note">낮을수록 펜 끝 그대로 · 새로 쓰는 획부터 적용돼요</small></span><span>${[["끄기", 0], ["약하게", 1], ["강하게", 2]].map(([t, v]) => `<button class="chip${Ink.smooth === v ? " on" : ""}" data-smooth="${v}">${t}</button>`).join(" ")}</span></div>
@@ -1049,7 +1050,7 @@ function chime(){
 }
 function notifyLocal(title, body){
   toast(`${title} · ${body}`);
-  try { if (document.hidden && "Notification" in window && Notification.permission === "granted") new Notification(title, { body, icon: "icons/icon-192.png", tag: "inkday-timer" }); } catch (e) {}
+  try { if (document.hidden && !LS.get("b6:push", false) && "Notification" in window && Notification.permission === "granted") new Notification(title, { body, icon: "icons/icon-192.png", tag: "inkday-timer" }); } catch (e) {}
 }
 
 // 1초마다: 숫자만 바꿔요 (화면 전체를 다시 그리지 않음)
@@ -1143,6 +1144,83 @@ function focusWeek(mon){
   return per;
 }
 
+// ---------- 알림 (웹 푸시) ----------
+// 서버(planner-push 함수)가 매분 확인해서 보내요 → 앱을 닫아 둬도 와요.
+// 아이폰·아이패드는 Safari에서 '홈 화면에 추가'한 앱으로 열었을 때만 받을 수 있어요 (iOS 16.4+).
+const VAPID_PUB = "BNPzJQvyLIXhNSgXdgIXIO0ikxrmkNyQ8J6PI_kW4MDafpnfcq5pFqYE6g53VbsQED4siqOXeWdXE0Ya9jo1-KY";
+const NDEF = { am_on: true, am_time: "08:00", pm_on: true, pm_time: "21:30", blk_on: true, blk_lead: 5, pomo_on: true };
+const isIOS = () => /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.maxTouchPoints > 1 && /Macintosh/.test(navigator.userAgent));
+const standalone = () => matchMedia("(display-mode: standalone)").matches || navigator.standalone === true;
+const pushOK = () => "serviceWorker" in navigator && "PushManager" in window && "Notification" in window;
+const b64u = s => { const p = "=".repeat((4 - s.length % 4) % 4), b = atob((s + p).replace(/-/g, "+").replace(/_/g, "/")); return Uint8Array.from(b, c => c.charCodeAt(0)); };
+async function pushSub(){ if (!pushOK()) return null; const reg = await navigator.serviceWorker.ready; return reg.pushManager.getSubscription(); }
+async function loadNotify(){
+  S.nSub = !!(await pushSub().catch(() => null));
+  LS.set("b6:push", S.nSub);
+  if (!sb || S.local) return;
+  const { data } = await sb.from("planner_notify").select("*").maybeSingle();
+  S.notify = { ...NDEF, ...(data || {}) };
+}
+async function saveNotify(patch){
+  S.notify = { ...(S.notify || NDEF), ...patch };
+  const { error } = await sb.from("planner_notify").upsert({ user_id: S.user.id, tz: Intl.DateTimeFormat().resolvedOptions().timeZone || "Asia/Seoul", ...patch, updated_at: new Date().toISOString() }, { onConflict: "user_id" });
+  if (error) toast("알림 설정을 저장하지 못했어요: " + error.message);
+}
+async function enablePush(){
+  if (S.local || !S.user) { toast("알림은 로그인하면 쓸 수 있어요"); return; }
+  if (!pushOK()) { toast(isIOS() && !standalone() ? "홈 화면에 추가한 앱으로 열어야 알림을 켤 수 있어요" : "이 브라우저는 알림을 지원하지 않아요"); return; }
+  const perm = await Notification.requestPermission();
+  if (perm !== "granted") { toast("알림이 허용되지 않았어요 · 기기 설정에서 Inkday 알림을 켜 주세요"); return; }
+  try {
+    const reg = await navigator.serviceWorker.ready;
+    let sub = await reg.pushManager.getSubscription();
+    if (!sub) sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: b64u(VAPID_PUB) });
+    const j = sub.toJSON();
+    const { error } = await sb.from("planner_push_subs").upsert({ user_id: S.user.id, endpoint: j.endpoint, p256dh: j.keys.p256dh, auth: j.keys.auth, ua: navigator.userAgent.slice(0, 200) }, { onConflict: "endpoint" });
+    if (error) throw error;
+    await saveNotify({});   // 시간대 저장 + 기본 설정 만들기
+    S.nSub = true; LS.set("b6:push", true);
+    toast("이 기기에서 알림을 켰어요");
+  } catch (e) { toast("알림을 켜지 못했어요: " + (e.message || e)); }
+}
+async function disablePush(){
+  try {
+    const sub = await pushSub();
+    if (sub) { await sb.from("planner_push_subs").delete().eq("endpoint", sub.endpoint); await sub.unsubscribe(); }
+  } catch (e) {}
+  S.nSub = false; LS.set("b6:push", false); toast("이 기기 알림을 껐어요");
+}
+async function testPush(){
+  try {
+    const r = await fetch(CFG.supabaseUrl + "/functions/v1/planner-push", { method: "POST", headers: { "Content-Type": "application/json", Authorization: "Bearer " + await token(), apikey: CFG.supabaseAnonKey }, body: JSON.stringify({ mode: "test" }) });
+    const j = await r.json();
+    toast(r.ok ? `테스트 알림을 보냈어요 (기기 ${j.sent}/${j.devices})` : j.error || "보내지 못했어요");
+  } catch (e) { toast("보내지 못했어요: " + e.message); }
+}
+function notifyHtml(){
+  const N = S.notify || NDEF, on = S.nSub;
+  const sw = (k, label, sub) => `<div class="row nrow"><span>${label}${sub ? `<br><small class="note">${sub}</small>` : ""}</span><button class="tgl${N[k] ? " on" : ""}" data-nk="${k}" aria-pressed="${!!N[k]}"><i></i></button></div>`;
+  let dev;
+  if (S.local || !S.user) dev = `<p class="note">알림은 로그인해야 쓸 수 있어요. (서버가 시간에 맞춰 보내 줘요)</p>`;
+  else if (!pushOK()) dev = isIOS() && !standalone()
+    ? `<div class="nguide"><b>아이폰·아이패드에서 알림 받는 법</b><ol><li>Safari에서 이 페이지를 열고 <b>공유 버튼 ⬆︎</b>을 눌러요</li><li><b>홈 화면에 추가</b>를 눌러요</li><li>홈 화면의 <b>Inkday 아이콘</b>으로 열고, 여기서 알림을 켜요</li></ol></div>`
+    : `<p class="note">이 브라우저는 알림을 지원하지 않아요.</p>`;
+  else dev = `<div class="row"><span>이 기기 알림<br><small class="note">${on ? "켜짐 · 앱을 닫아 둬도 와요" : Notification.permission === "denied" ? "기기 설정에서 알림이 막혀 있어요" : "꺼짐"}</small></span><span>${on ? `<button class="chip" data-act="n-test">테스트</button> <button class="btn" data-act="n-off">끄기</button>` : `<button class="btn primary" data-act="n-on">🔔 알림 켜기</button>`}</span></div>`;
+  return `<h2>🔔 알림</h2>${dev}
+    ${S.user && !S.local ? `<h4>받을 알림 <small class="note">모든 기기 공통</small></h4>
+    <div class="ngrid">
+      ${sw("am_on", "☀︎ 아침 계획", "아직 계획을 안 했으면 알려 줘요")}<input type="time" class="ntime" data-nt="am_time" value="${esc(N.am_time)}" ${N.am_on ? "" : "disabled"}>
+      ${sw("pm_on", "☾ 저녁 회고", "아직 회고를 안 했으면 알려 줘요")}<input type="time" class="ntime" data-nt="pm_time" value="${esc(N.pm_time)}" ${N.pm_on ? "" : "disabled"}>
+      ${sw("blk_on", "⏰ 블럭 시작", "블럭 '시간' 칸에 적은 시작 시각 기준 (예: 09:00-11:00)")}<select class="ntime" data-nt="blk_lead" ${N.blk_on ? "" : "disabled"}>${[0, 5, 10, 15, 30].map(v => `<option value="${v}"${Number(N.blk_lead) === v ? " selected" : ""}>${v ? v + "분 전" : "시작할 때"}</option>`).join("")}</select>
+      ${sw("pomo_on", "🍅 뽀모도로 끝", "앱을 닫아 둬도 25분이 끝나면 알려 줘요")}<span></span>
+    </div>` : ""}
+    <div class="row"><span></span><button class="btn primary" data-act="close">닫기</button></div>`;
+}
+async function openNotify(){ S.modal = "notify"; openModal(notifyHtml()); await loadNotify().catch(() => {}); if (S.modal === "notify") openModal(notifyHtml()); }
+
+if ("serviceWorker" in navigator) navigator.serviceWorker.addEventListener("message", e => {
+  if (e.data && e.data.type === "open") { const h = new URL(e.data.url, location.href).hash; if (h) { if (location.hash === h) route(); else location.hash = h; } }
+});
 // ---------- 이벤트 ----------
 const app = document.getElementById("app");
 document.addEventListener("input", e => {
@@ -1178,6 +1256,7 @@ document.addEventListener("input", e => {
 });
 document.addEventListener("change", e => {
   const t = e.target;
+  if (t.dataset.nt) { saveNotify({ [t.dataset.nt]: t.dataset.nt === "blk_lead" ? Number(t.value) : t.value }); return; }
   if (t.dataset.pp && S.pp) { if (t.dataset.pp !== "z") Ink.setPen(S.pp, { c: Ink.pens[S.pp].c }); return; }
   if (t.dataset.f === "goal_id") { const row = ensureBlock(S.day, Number(t.dataset.i)); row.goal_id = t.value || null; queue("planner_blocks", row); paintBlocks(); return; }
   if (t.dataset.r === "slot") { const r = S.routines.find(x => x.id === t.dataset.rid); if (r) { r.slot = Number(t.value); queue("planner_routines", r); } return; }
@@ -1223,6 +1302,7 @@ document.addEventListener("click", e => {
   if (A.st) { setStatus(Number(A.i), A.st); return; }
   if (A.tmr) { timerClick(A); return; }
   if (A.smooth != null) { Ink.setSmooth(Number(A.smooth)); openModal(settingsHtml()); return; }
+  if (A.nk) { const v = !(S.notify || NDEF)[A.nk]; saveNotify({ [A.nk]: v }); openModal(notifyHtml()); return; }
   if (A.tmode) { LS.set("b6:tmode", A.tmode); openModal(settingsHtml()); return; }
   if (A.place) { placeInbox(A.place); repaintWiz(); return; }
   if (A.unbox) { const d = ensureDay(S.day); d.inbox = (d.inbox || []).filter(x => x.id !== A.unbox); queue("planner_days", d); patchDay(); repaintWiz(); return; }
@@ -1247,6 +1327,10 @@ document.addEventListener("click", e => {
     case "shield": setShield(!Ink.shield); openModal(settingsHtml()); break;
     case "penpanel": { const k = Ink.tool.kind === "hl" ? "hl" : "pen"; if (S.pp) closePP(); else { if (Ink.tool.kind === "eraser") Ink.setTool({ kind: "pen" }); openPP(k); } break; }
     case "pp-x": closePP(); break;
+    case "notify": openNotify(); break;
+    case "n-on": enablePush().then(() => S.modal === "notify" && openModal(notifyHtml())); break;
+    case "n-off": disablePush().then(() => S.modal === "notify" && openModal(notifyHtml())); break;
+    case "n-test": testPush(); break;
     case "addpage": { const s = $('.sheet[data-ink="note"]'); if (s && s._ink) { s._ink.addPage(); toast(`${s._ink.pages()}페이지를 열었어요`); } break; }
     case "rmpage": { const s = $('.sheet[data-ink="note"]'); if (s && s._ink) s._ink.removePage(); break; }
     case "inkhide": Ink.setHidden(!Ink.hidden); break;
@@ -1309,6 +1393,8 @@ async function route(){
   }
   paint();
   if (S.view === "day") scrollTo(0, 0);
+  const wz = q.get("wiz");   // 알림에서 열면 바로 아침 계획 / 저녁 회고
+  if ((wz === "am" || wz === "pm") && (S.user || S.local)) { history.replaceState(null, "", `#/?d=${S.day}`); openWiz(wz); }
 }
 addEventListener("hashchange", route);
 let rz; addEventListener("resize", () => { clearTimeout(rz); rz = setTimeout(() => { if (document.body.dataset.layout !== layout() && !(document.activeElement && document.activeElement.matches("input,textarea"))) paint(); }, 200); });

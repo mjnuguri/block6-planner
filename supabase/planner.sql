@@ -180,3 +180,47 @@ end $$;
 -- sessions: [{ "s": 시작 시각, "e": 끝 시각(진행 중이면 null), "m": "free" | "pomo" }]
 -- 실제 걸린 시간 = 세션 길이의 합. 진행 중인 세션이 있으면 모든 기기에서 타이머가 같이 보여요.
 alter table public.planner_blocks add column if not exists sessions jsonb not null default '[]'::jsonb;
+
+-- ---------- 알림 (웹 푸시) ----------
+-- 기기마다 푸시 구독 하나. 아이폰·아이패드는 '홈 화면에 추가'한 앱에서만 받을 수 있어요.
+create table if not exists public.planner_push_subs (
+  id          uuid primary key default gen_random_uuid(),
+  user_id     uuid not null default auth.uid() references auth.users(id) on delete cascade,
+  endpoint    text not null unique,
+  p256dh      text not null,
+  auth        text not null,
+  ua          text not null default '',
+  last_ok     timestamptz,
+  created_at  timestamptz not null default now()
+);
+-- 알림 설정 (계정마다 하나 · 모든 기기 공통)
+create table if not exists public.planner_notify (
+  user_id     uuid primary key default auth.uid() references auth.users(id) on delete cascade,
+  tz          text not null default 'Asia/Seoul',
+  am_on       boolean not null default true,  am_time text not null default '08:00',   -- 아침 계획
+  pm_on       boolean not null default true,  pm_time text not null default '21:30',   -- 저녁 회고
+  blk_on      boolean not null default true,  blk_lead int not null default 5 check (blk_lead between 0 and 60),  -- 블럭 시작 n분 전
+  pomo_on     boolean not null default true,                                           -- 뽀모도로 25분 끝 (앱을 닫아 둬도)
+  updated_at  timestamptz not null default now()
+);
+-- 보낸 알림 기록 (같은 알림 두 번 안 보내게) · 앱에서는 볼 수 없어요
+create table if not exists public.planner_push_log (
+  user_id uuid not null references auth.users(id) on delete cascade,
+  key     text not null,
+  sent_at timestamptz not null default now(),
+  primary key (user_id, key)
+);
+do $$
+declare t text;
+begin
+  foreach t in array array['planner_push_subs','planner_notify'] loop
+    execute format('alter table public.%I enable row level security', t);
+    execute format('drop policy if exists "own rows" on public.%I', t);
+    execute format('create policy "own rows" on public.%I for all to authenticated using (auth.uid() = user_id) with check (auth.uid() = user_id)', t);
+    execute format('grant select, insert, update, delete on public.%I to authenticated', t);
+  end loop;
+  alter table public.planner_push_log enable row level security;   -- 정책 없음 = 서버(서비스 키)만
+end $$;
+-- 매분 알림 함수 실행: pg_cron + pg_net (비밀값이 들어가므로 일정 등록 SQL은 저장소에 두지 않아요)
+create extension if not exists pg_cron;
+create extension if not exists pg_net;
