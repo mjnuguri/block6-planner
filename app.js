@@ -1,0 +1,737 @@
+// Block 6 — 하루 6블럭 하이브리드 플래너 (아이폰·아이패드·맥 실시간 동기화)
+import { Ink, attach } from "./ink.js?v=2";
+
+const CFG = window.MONEYBOOK_CONFIG || {};
+const sb = CFG.supabaseUrl && window.supabase ? window.supabase.createClient(CFG.supabaseUrl, CFG.supabaseAnonKey, { auth: { persistSession: true, autoRefreshToken: true } }) : null;
+
+// ---------- 작은 도구 ----------
+const $ = (s, r = document) => r.querySelector(s);
+const $$ = (s, r = document) => [...r.querySelectorAll(s)];
+const esc = v => String(v ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const pad = n => String(n).padStart(2, "0");
+const ds = d => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+const pd = s => { const [y, m, d] = s.split("-").map(Number); return new Date(y, m - 1, d); };
+const addD = (s, n) => { const d = pd(s); d.setDate(d.getDate() + n); return ds(d); };
+const monday = s => { const d = pd(s); d.setDate(d.getDate() - (d.getDay() + 6) % 7); return ds(d); };
+const today = () => ds(new Date());
+const uuid = () => crypto.randomUUID ? crypto.randomUUID() : "10000000-1000-4000-8000-100000000000".replace(/[018]/g, c => (c ^ crypto.getRandomValues(new Uint8Array(1))[0] & 15 >> c / 4).toString(16));
+const WD = "일월화수목금토";
+const SLOTS = ["오전 1", "오전 2", "오후 1", "오후 2", "저녁 1", "저녁 2"];
+const PERIODS = [["오전", "☀︎"], ["오후", "◐"], ["저녁", "☾"]];
+const TAGS = { core: "★ 코어", normal: "일반", rest: "휴식" };
+const STS = { todo: "대기", doing: "진행중", done: "완료", moved: "내일로" };
+const GOAL_COLORS = ["#E4572E", "#2E86AB", "#3BB273", "#F2A541", "#8E6CEF", "#E84A8A", "#17BEBB", "#7A8B99"];
+const BLOCK_AR = 3.2, NOTE_AR = 0.72, FOCUS_AR = 11;
+const LS = { get: (k, d) => { try { const v = localStorage.getItem(k); return v ? JSON.parse(v) : d; } catch (e) { return d; } }, set: (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) {} } };
+
+function toast(msg){ const t = $("#toast"); t.textContent = msg; t.classList.add("on"); clearTimeout(toast.t); toast.t = setTimeout(() => t.classList.remove("on"), 2400); }
+
+// ---------- 상태 ----------
+const S = {
+  user: null, local: false, ready: false,
+  day: today(), view: "day",
+  blocks: {},          // day → [row|null × 6]
+  days: {},            // day → row
+  goals: [],
+  months: new Set(),   // 불러온 달 'YYYY-MM'
+  goalYear: new Date().getMonth() >= 10 ? new Date().getFullYear() + 1 : new Date().getFullYear(),
+  goalMonth: null,
+  noteOpen: LS.get("b6:noteOpen", true),
+  open: new Set(),     // 아이폰에서 펼친 블럭
+  coach: null, coachBusy: false,
+  sync: "idle",
+};
+
+// ---------- 레이아웃 (기기별) ----------
+const FORCE = new URLSearchParams(location.search).get("layout");   // 점검용: ?layout=pad|phone|mac|mid
+function layout(){
+  if (FORCE) return FORCE;
+  const w = innerWidth, h = innerHeight, coarse = matchMedia("(pointer:coarse)").matches;
+  if (w < 760) return "phone";
+  if (coarse) return w > h && w >= 1000 ? "pad" : "mid";
+  return w >= 1180 ? "mac" : "mid";
+}
+
+// ---------- 테마 ----------
+function setTheme(t){ document.documentElement.dataset.theme = t; LS.set("b6:theme", t); const m = $('meta[name="theme-color"]'); if (m) m.content = t === "dark" ? "#15161A" : "#F4EFE4"; }
+setTheme(LS.get("b6:theme", matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "paper"));
+
+// ---------- 데이터 ----------
+function blankBlock(day, slot){ return { id: uuid(), user_id: S.user ? S.user.id : null, day, slot, keyword: "", detail: "", time_hint: "", tag: "normal", status: "todo", goal_id: null, check_note: "", act_note: "", ink: {}, moved_to: null }; }
+function blankDay(day){ return { user_id: S.user ? S.user.id : null, day, focus: "", inbox: [], note_text: "", note_ink: {}, ink: {}, review: "", mood: null }; }
+const dayBlocks = d => S.blocks[d] || (S.blocks[d] = [null, null, null, null, null, null]);
+const ensureBlock = (d, i) => { const a = dayBlocks(d); return a[i] || (a[i] = blankBlock(d, i)); };
+const ensureDay = d => S.days[d] || (S.days[d] = blankDay(d));
+
+function ingest(table, row){
+  if (!row) return;
+  if (table === "planner_blocks") {
+    const a = dayBlocks(row.day);
+    for (let i = 0; i < 6; i++) if (a[i] && a[i].id === row.id) a[i] = null;
+    a[row.slot] = row;
+  } else if (table === "planner_days") S.days[row.day] = row;
+  else if (table === "planner_goals") { const i = S.goals.findIndex(g => g.id === row.id); if (i >= 0) S.goals[i] = row; else S.goals.push(row); }
+}
+
+// 이 기기에서만 쓰는 모드 (로그인 없이)
+const LOCAL = {
+  db: () => LS.get("b6:local", { blocks: {}, days: {}, goals: {} }),
+  save(table, row){ const db = this.db(); const k = table.replace("planner_", ""); db[k][table === "planner_days" ? row.day : row.id] = row; LS.set("b6:local", db); },
+  del(table, id){ const db = this.db(); delete db[table.replace("planner_", "")][id]; LS.set("b6:local", db); },
+};
+
+async function loadMonth(ym){
+  if (S.months.has(ym)) return;
+  S.months.add(ym);
+  const [y, m] = ym.split("-").map(Number);
+  const from = ds(new Date(y, m - 1, 1)), to = ds(new Date(y, m, 0));
+  if (S.local) {
+    const db = LOCAL.db();
+    Object.values(db.blocks).filter(r => r.day >= from && r.day <= to).forEach(r => ingest("planner_blocks", r));
+    Object.values(db.days).filter(r => r.day >= from && r.day <= to).forEach(r => ingest("planner_days", r));
+    return;
+  }
+  const [b, d] = await Promise.all([
+    sb.from("planner_blocks").select("*").gte("day", from).lte("day", to),
+    sb.from("planner_days").select("*").gte("day", from).lte("day", to),
+  ]);
+  if (b.error || d.error) { S.months.delete(ym); throw new Error((b.error || d.error).message); }
+  b.data.forEach(r => { if (!pending("planner_blocks", r.id)) ingest("planner_blocks", r); });
+  d.data.forEach(r => { if (!pending("planner_days", r.day)) ingest("planner_days", r); });
+}
+async function loadAround(day){
+  const mon = monday(day), sun = addD(mon, 6);
+  const need = new Set([day.slice(0, 7), mon.slice(0, 7), sun.slice(0, 7), addD(day, 1).slice(0, 7)]);
+  await Promise.all([...need].map(loadMonth));
+}
+async function loadGoals(){
+  if (S.local) { S.goals = Object.values(LOCAL.db().goals); return; }
+  const { data, error } = await sb.from("planner_goals").select("*").order("sort").order("created_at");
+  if (!error) S.goals = data;
+}
+
+// ---------- 저장 (보낼 함) — 오프라인이어도 쌓아 두었다가 다시 보내요 ----------
+const OB = LS.get("b6:outbox", {});
+const obKey = (table, row) => `${table}|${table === "planner_days" ? row.day : row.id}`;
+const pending = (table, k) => !!OB[`${table}|${k}`];
+let flushT = null;
+function queue(table, row){
+  if (S.local) { LOCAL.save(table, { ...row, updated_at: new Date().toISOString() }); setSync("saved"); return; }
+  OB[obKey(table, row)] = { table, row: JSON.parse(JSON.stringify(row)), at: Date.now() };
+  LS.set("b6:outbox", OB);
+  setSync("saving");
+  clearTimeout(flushT); flushT = setTimeout(flush, 650);
+}
+let flushing = false;
+async function flush(){
+  if (S.local || !S.user || flushing) return;
+  const keys = Object.keys(OB); if (!keys.length) { setSync("saved"); return; }
+  if (!navigator.onLine) { setSync("offline"); return; }
+  flushing = true;
+  const strip = r => { const o = { ...r, user_id: S.user.id }; delete o.created_at; delete o.updated_at; return o; };
+  try {
+    for (const table of ["planner_goals", "planner_days", "planner_blocks"]) {
+      const items = keys.filter(k => OB[k] && OB[k].table === table).map(k => ({ k, at: OB[k].at, row: OB[k].row }));
+      if (!items.length) continue;
+      let q;
+      if (table === "planner_days") q = sb.from(table).upsert(items.map(x => { const o = strip(x.row); delete o.id; return o; }), { onConflict: "user_id,day" }).select("id,day,updated_at");
+      else q = sb.from(table).upsert(items.map(x => strip(x.row)), { onConflict: "id" }).select("id,updated_at");
+      const { data, error } = await q;
+      if (error) {
+        if (table === "planner_blocks" && error.code === "23505") { await healBlocks(items); continue; }
+        throw error;
+      }
+      (data || []).forEach(r => { if (table === "planner_days" && S.days[r.day]) { S.days[r.day].id = r.id; S.days[r.day].updated_at = r.updated_at; } });
+      items.forEach(x => { if (OB[x.k] && OB[x.k].at === x.at) delete OB[x.k]; });
+      LS.set("b6:outbox", OB);
+    }
+    setSync(Object.keys(OB).length ? "saving" : "saved");
+    if (Object.keys(OB).length) { clearTimeout(flushT); flushT = setTimeout(flush, 400); }
+  } catch (e) {
+    console.warn("sync", e); setSync(navigator.onLine ? "error" : "offline");
+    clearTimeout(flushT); flushT = setTimeout(flush, 8000);
+  } finally { flushing = false; }
+}
+// 두 기기가 같은 칸에 동시에 새 블럭을 만든 경우: 서버 쪽 id를 이어받아 내 내용으로 덮어써요
+async function healBlocks(items){
+  for (const x of items) {
+    const r = x.row;
+    const { data } = await sb.from("planner_blocks").select("id").eq("day", r.day).eq("slot", r.slot).maybeSingle();
+    delete OB[x.k];
+    if (data && data.id !== r.id) {
+      const a = dayBlocks(r.day); if (a[r.slot] && a[r.slot].id === r.id) a[r.slot].id = data.id;
+      r.id = data.id; OB[obKey("planner_blocks", r)] = { table: "planner_blocks", row: r, at: Date.now() };
+    }
+  }
+  LS.set("b6:outbox", OB);
+}
+async function delGoal(id){
+  S.goals = S.goals.filter(g => g.id !== id);
+  S.goals.forEach(g => { if (g.parent_id === id) g.parent_id = null; });
+  Object.values(S.blocks).forEach(a => a.forEach(b => { if (b && b.goal_id === id) b.goal_id = null; }));
+  if (S.local) { LOCAL.del("planner_goals", id); return; }
+  delete OB[`planner_goals|${id}`];
+  const { error } = await sb.from("planner_goals").delete().eq("id", id);
+  if (error) toast("삭제하지 못했어요: " + error.message);
+}
+function setSync(s){ S.sync = s; const el = $("#sync"); if (!el) return; el.dataset.s = s; el.title = { idle: "", saving: "저장 중…", saved: "모든 기기에 저장됨", offline: "오프라인 · 연결되면 보낼게요", error: "저장 실패 · 다시 시도할게요" }[s] || ""; }
+addEventListener("online", () => flush());
+
+// ---------- 실시간 동기화 ----------
+let channel = null;
+function subscribe(){
+  if (S.local || !sb || channel) return;
+  channel = sb.channel("planner-" + S.user.id);
+  ["planner_blocks", "planner_days", "planner_goals"].forEach(table => channel.on("postgres_changes", { event: "*", schema: "public", table, filter: `user_id=eq.${S.user.id}` }, p => onRemote(table, p)));
+  channel.subscribe();
+}
+function onRemote(table, p){
+  if (p.eventType === "DELETE") { if (table === "planner_goals" && p.old && p.old.id) { S.goals = S.goals.filter(g => g.id !== p.old.id); paint(); } return; }
+  const r = p.new; if (!r) return;
+  const k = table === "planner_days" ? r.day : r.id;
+  if (pending(table, k)) return;              // 내가 아직 보내는 중인 건 내 것이 최신
+  if (table === "planner_blocks") {
+    const old = (S.blocks[r.day] || []).find(b => b && b.id === r.id);
+    if (old && old.updated_at && r.updated_at && old.updated_at > r.updated_at) return;
+    ingest(table, r);
+    if (S.view === "day" && r.day === S.day) { paintBlocks(); return; }
+  } else ingest(table, r);
+  if (table === "planner_days" && S.view === "day" && r.day === S.day) { patchDay(); return; }
+  paintSoft();
+}
+
+// ---------- AI 코치 ----------
+async function token(){ const { data } = await sb.auth.getSession(); return data.session && data.session.access_token; }
+async function askCoach(tasks){
+  if (S.local || !sb) { toast("AI 코치는 로그인하면 쓸 수 있어요"); return; }
+  S.coachBusy = true; paintCoach();
+  try {
+    const mon = monday(S.day), wk = weekGoals(mon);
+    const r = await fetch(CFG.supabaseUrl + "/functions/v1/ai", { method: "POST", headers: { "Content-Type": "application/json", Authorization: "Bearer " + await token(), apikey: CFG.supabaseAnonKey },
+      body: JSON.stringify({ mode: "planner_coach", tasks, day: S.day, weekday: WD[pd(S.day).getDay()], focus: (S.days[S.day] || {}).focus || "",
+        blocks: dayBlocks(S.day).map(b => b && { keyword: b.keyword, tag: b.tag, status: b.status }),
+        goals: wk.map(g => ({ title: g.title, target: g.target, used: goalUse(g, mon).used })) }) });
+    const j = await r.json();
+    if (!r.ok) throw new Error(j.error || "AI 코치가 응답하지 않았어요");
+    S.coach = { ...j.result, tasks };
+  } catch (e) { toast(e.message); }
+  S.coachBusy = false; paintCoach();
+}
+function applyCoach(all){
+  const c = S.coach; if (!c) return;
+  const a = dayBlocks(S.day);
+  c.blocks.forEach(s => {
+    if (!s.keyword) return;
+    const cur = a[s.slot];
+    if (cur && cur.status === "done") return;
+    if (!all && cur && cur.keyword.trim()) return;
+    const row = ensureBlock(S.day, s.slot);
+    Object.assign(row, { keyword: s.keyword, detail: s.detail || row.detail, tag: s.tag, time_hint: s.time_hint || row.time_hint });
+    queue("planner_blocks", row);
+  });
+  if ((c.overflow || []).length) { const d = ensureDay(S.day); d.inbox = [...(d.inbox || []), ...c.overflow.map(t => ({ id: uuid().slice(0, 8), text: t, from: "AI" }))]; queue("planner_days", d); }
+  closeModal(); toast("6블럭에 배분했어요"); paint();
+}
+
+// ---------- 블럭 동작 ----------
+function setStatus(i, st){
+  const row = ensureBlock(S.day, i);
+  if (!row.keyword.trim() && st !== "todo") { toast("먼저 행동 키워드를 적어 주세요"); return; }
+  if (st === "moved" && row.status !== "moved") { moveToTomorrow(row); return; }
+  row.status = row.status === st && st !== "todo" ? "todo" : st;
+  if (row.status !== "moved") row.moved_to = null;
+  queue("planner_blocks", row); paintBlocks(); paintSoft();
+}
+async function moveToTomorrow(row){
+  const t = addD(row.day, 1);
+  try { await loadMonth(t.slice(0, 7)); } catch (e) {}
+  const a = dayBlocks(t), free = a.findIndex(b => !b || !b.keyword.trim());
+  if (free >= 0) {
+    const n = ensureBlock(t, free);
+    Object.assign(n, { keyword: row.keyword, detail: row.detail, tag: row.tag, goal_id: row.goal_id, status: "todo" });
+    queue("planner_blocks", n);
+    toast(`내일 ${SLOTS[free]} 블럭으로 옮겼어요`);
+  } else {
+    const d = ensureDay(t); d.inbox = [...(d.inbox || []), { id: uuid().slice(0, 8), text: row.keyword, from: row.day }]; queue("planner_days", d);
+    toast("내일 블럭이 꽉 차서 '미룬 일'에 넣었어요");
+  }
+  row.status = "moved"; row.moved_to = t; queue("planner_blocks", row); paintBlocks(); paintSoft();
+}
+function reorder(from, to){
+  if (from === to) return;
+  const a = dayBlocks(S.day).slice();
+  const [m] = a.splice(from, 1); a.splice(to, 0, m);
+  S.blocks[S.day] = a;
+  a.forEach((b, i) => { if (b && b.slot !== i) { b.slot = i; queue("planner_blocks", b); } });
+  paintBlocks();
+}
+function quickAdd(text){
+  text = text.trim(); if (!text) return;
+  const a = dayBlocks(S.day), free = a.findIndex(b => !b || !b.keyword.trim());
+  if (free >= 0) { const r = ensureBlock(S.day, free); r.keyword = text; queue("planner_blocks", r); toast(`${SLOTS[free]} 블럭에 넣었어요`); }
+  else { const d = ensureDay(S.day); d.inbox = [...(d.inbox || []), { id: uuid().slice(0, 8), text, from: "" }]; queue("planner_days", d); toast("6블럭이 꽉 차서 '미룬 일'에 넣었어요"); }
+  paintBlocks(); patchDay();
+}
+function placeInbox(id){
+  const d = ensureDay(S.day), it = (d.inbox || []).find(x => x.id === id); if (!it) return;
+  const a = dayBlocks(S.day), free = a.findIndex(b => !b || !b.keyword.trim());
+  if (free < 0) { toast("빈 블럭이 없어요. 블럭 하나를 비우거나 내일로 미뤄 주세요"); return; }
+  const r = ensureBlock(S.day, free); r.keyword = it.text; queue("planner_blocks", r);
+  d.inbox = d.inbox.filter(x => x.id !== id); queue("planner_days", d);
+  paintBlocks(); patchDay();
+}
+
+// ---------- 통계 ----------
+function dayStat(d){
+  const all = (S.blocks[d] || []).filter(b => b && b.keyword.trim()), a = all.filter(b => b.status !== "moved");   // 미룬 블럭은 다음 날에서 셈
+  const done = a.filter(b => b.status === "done").length;
+  const core = a.filter(b => b.tag === "core"), coreDone = core.filter(b => b.status === "done").length;
+  return { planned: a.length, done, core: core.length, coreDone, moved: all.length - a.length, rest: a.filter(b => b.tag === "rest").length };
+}
+function weekStat(mon){
+  const days = Array.from({ length: 7 }, (_, i) => addD(mon, i)).map(d => ({ d, ...dayStat(d) }));
+  const sum = k => days.reduce((s, x) => s + x[k], 0);
+  return { days, planned: sum("planned"), done: sum("done"), core: sum("core"), coreDone: sum("coreDone"), moved: sum("moved"), rest: sum("rest") };
+}
+const weekGoals = mon => S.goals.filter(g => g.level === "week" && g.period === mon).sort((a, b) => a.sort - b.sort);
+function goalUse(g, mon){
+  let used = 0, done = 0;
+  for (let i = 0; i < 7; i++) (S.blocks[addD(mon, i)] || []).forEach(b => { if (b && b.goal_id === g.id && b.keyword.trim()) { used++; if (b.status === "done") done++; } });
+  return { used, done };
+}
+const pctTxt = (a, b) => b ? Math.round(a / b * 100) + "%" : "—";
+function goalColor(g){
+  let x = g, n = 0;
+  while (x && x.level !== "year" && x.parent_id && n++ < 3) x = S.goals.find(y => y.id === x.parent_id);
+  if (x && x.level === "year") { const ys = S.goals.filter(y => y.level === "year" && y.period === x.period).sort((a, b) => a.sort - b.sort || String(a.created_at).localeCompare(String(b.created_at))); return x.color || GOAL_COLORS[Math.max(0, ys.indexOf(x)) % GOAL_COLORS.length]; }
+  return "var(--mute)";
+}
+
+// ---------- 화면: 공통 ----------
+function topHtml(){
+  const L = layout();
+  return `<header class="top">
+    <a class="brand" href="#/"><span class="logo" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i></span><b>Block 6</b></a>
+    <nav class="tabs">${[["day", "오늘", "#/"], ["week", "주간", "#/week"], ["goals", "목표", "#/goals"]].map(([k, t, h]) => `<a href="${h}" class="${S.view === k ? "on" : ""}">${t}</a>`).join("")}</nav>
+    <span class="grow"></span>
+    ${S.view === "day" && L !== "phone" ? inkbarHtml() : ""}
+    <span id="sync" class="sync" data-s="${S.sync}"></span>
+    <button class="ib" data-act="theme" title="종이 / 다크">${document.documentElement.dataset.theme === "dark" ? "☾" : "☀︎"}</button>
+    <button class="ib" data-act="settings" title="설정">⚙︎</button>
+  </header>`;
+}
+function inkbarHtml(){
+  const t = Ink.tool, on = (k, c) => t.kind === k && (!c || t.color === c) ? " on" : "";
+  return `<div class="inkbar" role="toolbar" aria-label="필기 도구">
+    <button class="ib pen-mode${Ink.mode ? " on" : ""}" data-act="inkmode" title="마우스·손가락으로 필기 (애플펜슬은 항상 필기돼요)">✍︎</button>
+    <span class="sep"></span>
+    ${["k", "b", "r"].map(c => `<button class="dot pen c-${c}${on("pen", c)}" data-ink="pen:${c}" title="펜"></button>`).join("")}
+    <span class="sep"></span>
+    ${["y", "m", "p"].map(c => `<button class="dot hl c-${c}${on("hl", c)}" data-ink="hl:${c}" title="형광펜"></button>`).join("")}
+    <span class="sep"></span>
+    <button class="ib${on("eraser")}" data-ink="eraser" title="지우개">⌫</button>
+    <button class="ib" data-act="undo" title="실행 취소" ${Ink.canUndo() ? "" : "disabled"}>↶</button>
+    <button class="ib" data-act="redo" title="다시 실행" ${Ink.canRedo() ? "" : "disabled"}>↷</button>
+    <button class="ib${Ink.hidden ? " on" : ""}" data-act="inkhide" title="필기 숨기기/보이기">${Ink.hidden ? "◌" : "◉"}</button>
+  </div>`;
+}
+function bottomHtml(){
+  return `<nav class="bottom">${[["day", "오늘", "#/", "▦"], ["week", "주간", "#/week", "▤"], ["goals", "목표", "#/goals", "◎"]].map(([k, t, h, i]) => `<a href="${h}" class="${S.view === k ? "on" : ""}"><span>${i}</span>${t}</a>`).join("")}<button data-act="inkpanel" class="${Ink.mode ? "on" : ""}"><span>✍︎</span>필기</button></nav>
+  ${S.inkPanel ? `<div class="inkfloat glass">${inkbarHtml()}</div>` : ""}`;
+}
+
+// ---------- 화면: 오늘 ----------
+function dayHeadHtml(){
+  const d = pd(S.day), st = dayStat(S.day), t = S.day === today();
+  const ring = st.planned ? st.done / st.planned : 0;
+  return `<div class="dayhead">
+    <div class="dh-date">
+      <button class="ib" data-go="${addD(S.day, -1)}" aria-label="전날">‹</button>
+      <div><small>${d.getFullYear()}.${pad(d.getMonth() + 1)} · ${["일요일", "월요일", "화요일", "수요일", "목요일", "금요일", "토요일"][d.getDay()]}</small><h1>${d.getMonth() + 1}월 ${d.getDate()}일${t ? ` <em>오늘</em>` : ""}</h1></div>
+      <button class="ib" data-go="${addD(S.day, 1)}" aria-label="다음날">›</button>
+      ${t ? "" : `<button class="chip" data-go="${today()}">오늘로</button>`}
+    </div>
+    <div class="ring" style="--p:${ring}" title="완료 ${st.done}/${st.planned}"><b>${st.done}<small>/${st.planned || 6}</small></b></div>
+    <button class="btn ai" data-act="coach">✦ AI 코치</button>
+  </div>
+  <div class="sheet focus" data-ink="day" style="--ar:${FOCUS_AR}"><span class="lbl">오늘의 한 줄</span><input data-day="focus" placeholder="오늘 가장 중요한 한 가지는?" value="${esc((S.days[S.day] || {}).focus)}" maxlength="80"></div>
+  <div class="quick"><input id="qa" placeholder="＋ 빠른 추가 — 키워드 적고 Enter → 첫 빈 블럭으로" maxlength="40" enterkeyhint="done"><div id="inbox"></div></div>`;
+}
+function inboxHtml(){
+  const ib = (S.days[S.day] || {}).inbox || [];
+  return ib.length ? `<span class="lbl">미룬 일</span>${ib.map(x => `<span class="ibx"><button data-place="${esc(x.id)}" title="빈 블럭에 넣기">${esc(x.text)}</button><button class="x" data-unbox="${esc(x.id)}" aria-label="삭제">×</button></span>`).join("")}` : "";
+}
+function goalOpts(row){
+  const wk = weekGoals(monday(S.day));
+  return `<option value="">목표 없음</option>${wk.map(g => `<option value="${g.id}"${row && row.goal_id === g.id ? " selected" : ""}>◆ ${esc(g.title)}</option>`).join("")}`;
+}
+function blockHtml(i){
+  const b = (S.blocks[S.day] || [])[i], tag = b ? b.tag : "normal", st = b ? b.status : "todo", empty = !b || !b.keyword.trim();
+  const g = b && b.goal_id && S.goals.find(x => x.id === b.goal_id);
+  return `<article class="blk t-${tag} s-${st}${empty ? " empty" : ""}${S.open.has(i) ? " open" : ""}" data-slot="${i}">
+    <div class="bh">
+      <span class="grip" draggable="true" title="끌어서 순서 바꾸기" aria-label="순서 바꾸기">⠿</span>
+      <button class="per" data-act="toggle" data-i="${i}">${SLOTS[i]}</button>
+      <input class="tm" data-f="time_hint" data-i="${i}" placeholder="시간" value="${esc(b && b.time_hint)}" maxlength="20">
+      <span class="tags">${Object.entries(TAGS).map(([k, t]) => `<button class="tg tg-${k}${tag === k ? " on" : ""}" data-tag="${k}" data-i="${i}">${t}</button>`).join("")}</span>
+      <button class="chk${st === "done" ? " on" : ""}" data-st="done" data-i="${i}" aria-label="완료">✓</button>
+    </div>
+    <div class="sheet" data-ink="blk" data-i="${i}" style="--ar:${BLOCK_AR}">
+      ${g ? `<span class="gl" style="--g:${goalColor(g)}">◆ ${esc(g.title)}</span>` : ""}
+      <input class="kw" data-f="keyword" data-i="${i}" placeholder="${["행동 키워드 — 예: 기획서 초안", "행동 키워드", "행동 키워드", "행동 키워드", "행동 키워드", "행동 키워드"][i]}" value="${esc(b && b.keyword)}" maxlength="40">
+      <textarea class="dt" data-f="detail" data-i="${i}" placeholder="메모 · 세부 할 일" rows="3">${esc(b && b.detail)}</textarea>
+      ${st === "moved" && b.moved_to ? `<span class="moved">→ ${pd(b.moved_to).getMonth() + 1}/${pd(b.moved_to).getDate()}로 미룸</span>` : ""}
+    </div>
+    <div class="bf">
+      <span class="sts">${Object.entries(STS).map(([k, t]) => `<button class="sb sb-${k}${st === k ? " on" : ""}" data-st="${k}" data-i="${i}">${t}</button>`).join("")}</span>
+      <select data-f="goal_id" data-i="${i}" aria-label="주간 목표">${goalOpts(b)}</select>
+      <label class="pdca"><b>C</b><input data-f="check_note" data-i="${i}" placeholder="한 줄 회고 — 어땠나요?" value="${esc(b && b.check_note)}" maxlength="80"></label>
+      <label class="pdca"><b>A</b><input data-f="act_note" data-i="${i}" placeholder="다음엔 이렇게" value="${esc(b && b.act_note)}" maxlength="80"></label>
+    </div>
+  </article>`;
+}
+function blocksHtml(){
+  return PERIODS.map(([p, ic], k) => `<section class="period"><h3><span>${ic}</span>${p}</h3><div class="pair">${blockHtml(k * 2)}${blockHtml(k * 2 + 1)}</div></section>`).join("");
+}
+function reviewHtml(){
+  const d = S.days[S.day] || {};
+  return `<section class="card review"><h3>하루 회고</h3>
+    <div class="moods">${["😣", "😕", "🙂", "😊", "🤩"].map((m, i) => `<button data-mood="${i + 1}" class="${d.mood === i + 1 ? "on" : ""}">${m}</button>`).join("")}</div>
+    <textarea data-day="review" rows="3" placeholder="잘한 것 · 아쉬운 것 · 내일 바꿀 한 가지">${esc(d.review)}</textarea></section>`;
+}
+function noteHtml(){
+  const d = S.days[S.day] || {}, L = layout();
+  const collapsible = L !== "pad";
+  return `<section class="card notecard${collapsible && !S.noteOpen ? " shut" : ""}"><h3>자유 노트 · 아이디어 ${collapsible ? `<button class="chip" data-act="note">${S.noteOpen ? "접기" : "펼치기"}</button>` : ""}</h3>
+    ${!collapsible || S.noteOpen ? `<div class="sheet paper-lines" data-ink="note" style="--ar:${NOTE_AR}"><textarea data-day="note_text" placeholder="자유롭게 쓰거나, 애플펜슬로 그려 보세요">${esc(d.note_text)}</textarea></div>` : ""}</section>`;
+}
+function calHtml(){
+  const d = pd(S.day), y = d.getFullYear(), m = d.getMonth(), first = new Date(y, m, 1), start = (first.getDay() + 6) % 7, n = new Date(y, m + 1, 0).getDate();
+  const cells = []; for (let i = 0; i < start; i++) cells.push(`<span></span>`);
+  for (let k = 1; k <= n; k++) {
+    const key = ds(new Date(y, m, k)), st = dayStat(key), p = st.planned ? st.done / st.planned : 0;
+    cells.push(`<button data-go="${key}" class="${key === S.day ? "sel" : ""}${key === today() ? " td" : ""}" style="--p:${p}"><span>${k}</span>${st.planned ? `<i></i>` : ""}</button>`);
+  }
+  const ym = `${y}-${pad(m + 1)}`, mk = S.goals.filter(g => g.level === "month" && g.period === ym);
+  return `<section class="card cal"><div class="cal-h"><button class="ib" data-go="${ds(new Date(y, m - 1, 1))}">‹</button><b>${y}년 ${m + 1}월</b><button class="ib" data-go="${ds(new Date(y, m + 1, 1))}">›</button></div>
+    <div class="cal-g">${"월화수목금토일".split("").map(w => `<small>${w}</small>`).join("")}${cells.join("")}</div></section>
+    <section class="card"><h3>${m + 1}월 핵심 키워드</h3>${mk.length ? mk.map(g => `<p class="kwl" style="--g:${goalColor(g)}">◆ ${esc(g.title)}</p>`).join("") : `<p class="note">아직 없어요. <a href="#/goals">목표 탭</a>에서 연간 목표와 이어서 정해 보세요.</p>`}</section>`;
+}
+function reportHtml(mon){
+  const w = weekStat(mon), wk = weekGoals(mon), max = Math.max(1, ...w.days.map(x => x.planned));
+  return `<section class="card report"><h3>이번 주 달성률 <small>${pd(mon).getMonth() + 1}/${pd(mon).getDate()} 주</small></h3>
+    <div class="kpis"><div><b>${pctTxt(w.done, w.planned)}</b><small>블럭 완료 ${w.done}/${w.planned}</small></div><div><b>${pctTxt(w.coreDone, w.core)}</b><small>★ 코어 사수 ${w.coreDone}/${w.core}</small></div><div><b>${w.moved}</b><small>내일로 미룸</small></div></div>
+    <div class="bars">${w.days.map(x => `<button data-go="${x.d}" class="${x.d === S.day ? "sel" : ""}"><span class="bar"><i style="height:${x.planned / max * 100}%"></i><em style="height:${x.done / max * 100}%"></em></span><small>${WD[pd(x.d).getDay()]}</small></button>`).join("")}</div>
+    ${wk.length ? `<h4>주간 블럭 배분</h4>${wk.map(g => { const u = goalUse(g, mon), t = g.target || 0; return `<div class="alloc" style="--g:${goalColor(g)}"><span>◆ ${esc(g.title)}</span><span class="num">${u.done}/${t || u.used}</span><span class="meter"><i style="width:${t ? Math.min(100, u.used / t * 100) : 0}%"></i><em style="width:${t ? Math.min(100, u.done / t * 100) : 0}%"></em></span></div>`; }).join("")}` : `<p class="note">주간 목표를 정하면 블럭 배분이 여기 보여요.</p>`}
+  </section>`;
+}
+function dayHtml(){
+  const L = layout(), mon = monday(S.day);
+  const main = `<div class="col-day">${dayHeadHtml()}<div id="blocks" class="blocks">${blocksHtml()}</div>${reviewHtml()}${L !== "pad" ? noteHtml() : ""}</div>`;
+  if (L === "mac") return `<div class="grid3"><aside class="col-side">${calHtml()}</aside>${main}<aside class="col-side">${reportHtml(mon)}</aside></div>`;
+  if (L === "pad") return `<div class="grid2">${main}<aside class="col-note">${noteHtml()}${reportHtml(mon)}</aside></div>`;
+  return `<div class="grid1">${main}${L === "mid" ? reportHtml(mon) : ""}</div>`;
+}
+
+// ---------- 화면: 주간 ----------
+function weekHtml(){
+  const mon = monday(S.day), w = weekStat(mon), wk = weekGoals(mon), L = layout();
+  const days = Array.from({ length: 7 }, (_, i) => addD(mon, i));
+  const cell = (d, i) => { const b = (S.blocks[d] || [])[i]; if (!b || !b.keyword.trim()) return `<button class="wc empty" data-go="${d}"></button>`;
+    const g = b.goal_id && S.goals.find(x => x.id === b.goal_id);
+    return `<button class="wc t-${b.tag} s-${b.status}" data-go="${d}" ${g ? `style="--g:${goalColor(g)}"` : ""}><span>${b.tag === "core" ? "★ " : ""}${esc(b.keyword)}</span>${b.status === "done" ? "<i>✓</i>" : b.status === "moved" ? "<i>→</i>" : ""}</button>`; };
+  const grid = L === "phone"
+    ? `<div class="wlist">${days.map(d => `<section class="card"><h3><a href="#/?d=${d}">${pd(d).getMonth() + 1}/${pd(d).getDate()} ${WD[pd(d).getDay()]}</a> <small>${dayStat(d).done}/${dayStat(d).planned}</small></h3><div class="wrow">${SLOTS.map((_, i) => cell(d, i)).join("")}</div></section>`).join("")}</div>`
+    : `<div class="wgrid card"><span></span>${days.map(d => `<a class="wh${d === today() ? " td" : ""}" href="#/?d=${d}"><small>${WD[pd(d).getDay()]}</small>${pd(d).getDate()}</a>`).join("")}
+      ${SLOTS.map((s, i) => `<span class="wl">${s}</span>${days.map(d => cell(d, i)).join("")}`).join("")}</div>`;
+  return `<div class="wk">
+    <div class="wk-h"><button class="ib" data-goweek="${addD(mon, -7)}">‹</button><h2>${pd(mon).getMonth() + 1}월 ${pd(mon).getDate()}일 주</h2><button class="ib" data-goweek="${addD(mon, 7)}">›</button></div>
+    <div class="wk-cols">
+      <div>${grid}</div>
+      <aside>${reportHtml(mon)}${weekGoalEditor(mon)}</aside>
+    </div></div>`;
+}
+function weekGoalEditor(mon){
+  const ym = mon.slice(0, 7), mk = S.goals.filter(g => g.level === "month" && (g.period === ym || g.period === addD(mon, 6).slice(0, 7)));
+  return `<section class="card"><h3>이번 주 목표 · 블럭 배분</h3>
+    ${weekGoals(mon).map(g => goalRow(g, mk)).join("")}
+    <form class="addg" data-add="week" data-period="${mon}"><input placeholder="＋ 이번 주 목표 (예: 영어 쉐도잉)" maxlength="40"><button class="btn">추가</button></form>
+    <p class="note">목표마다 이번 주에 쓸 블럭 수를 정하고, 각 블럭에서 목표를 골라 연결하세요.</p></section>`;
+}
+function goalRow(g, parents){
+  const lvl = g.level, mon = lvl === "week" ? g.period : null, u = mon ? goalUse(g, mon) : null;
+  return `<div class="grow-row ${g.done ? "done" : ""}" data-gid="${g.id}" style="--g:${goalColor(g)}">
+    <button class="gchk" data-gdone="${g.id}" aria-label="달성">${g.done ? "✓" : ""}</button>
+    <input data-g="title" data-gid="${g.id}" value="${esc(g.title)}" maxlength="60">
+    ${parents ? `<select data-g="parent_id" data-gid="${g.id}" title="상위 목표와 연결"><option value="">연결 없음</option>${parents.map(p => `<option value="${p.id}"${g.parent_id === p.id ? " selected" : ""}>↑ ${esc(p.title)}</option>`).join("")}</select>` : ""}
+    ${lvl === "week" ? `<label class="tgt"><input type="number" min="0" max="42" inputmode="numeric" data-g="target" data-gid="${g.id}" value="${g.target ?? ""}" placeholder="0">블럭</label><span class="num use">${u.done}/${u.used}</span>` : ""}
+    <button class="x" data-gdel="${g.id}" aria-label="삭제">×</button>
+  </div>`;
+}
+
+// ---------- 화면: 목표 (연간 → 월간 → 주간) ----------
+function goalsHtml(){
+  const Y = S.goalYear, M = S.goalMonth || (Y === new Date().getFullYear() ? today().slice(0, 7) : `${Y}-01`);
+  S.goalMonth = M;
+  const years = S.goals.filter(g => g.level === "year" && g.period === String(Y)).sort((a, b) => a.sort - b.sort || String(a.created_at).localeCompare(String(b.created_at)));
+  const months = Array.from({ length: 12 }, (_, i) => `${Y}-${pad(i + 1)}`);
+  const mg = ym => S.goals.filter(g => g.level === "month" && g.period === ym);
+  const [yy, mm] = M.split("-").map(Number);
+  const mons = []; for (let d = monday(ds(new Date(yy, mm - 1, 1))); d <= ds(new Date(yy, mm, 0)); d = addD(d, 7)) mons.push(d);
+  return `<div class="goals">
+    <div class="wk-h"><button class="ib" data-year="${Y - 1}">‹</button><h2>${Y}년 목표 지도</h2><button class="ib" data-year="${Y + 1}">›</button></div>
+    <p class="note center">연간 목표 → 월간 핵심 키워드 → 주간 블럭 배분 → 오늘의 6블럭으로 이어져요.</p>
+    <div class="g3">
+      <section class="card gcol"><h3><span class="step">1</span>연간 목표</h3>
+        ${years.map(g => goalRow(g, null)).join("")}
+        <form class="addg" data-add="year" data-period="${Y}"><input placeholder="＋ 올해 꼭 이룰 목표" maxlength="60"><button class="btn">추가</button></form></section>
+      <section class="card gcol"><h3><span class="step">2</span>월간 핵심 키워드</h3>
+        <div class="mgrid">${months.map(ym => `<button class="mcell${ym === M ? " sel" : ""}" data-month="${ym}"><b>${Number(ym.slice(5))}월</b>${mg(ym).map(g => `<i style="--g:${goalColor(g)}">${esc(g.title)}</i>`).join("")}</button>`).join("")}</div>
+        <h4>${mm}월 키워드</h4>
+        ${mg(M).map(g => goalRow(g, years)).join("")}
+        <form class="addg" data-add="month" data-period="${M}"><input placeholder="＋ ${mm}월 핵심 키워드" maxlength="40"><button class="btn">추가</button></form></section>
+      <section class="card gcol"><h3><span class="step">3</span>주간 블럭 배분 <small>${mm}월</small></h3>
+        ${mons.map(mon => `<div class="wkbox"><h4><a href="#/week?d=${mon}">${pd(mon).getMonth() + 1}/${pd(mon).getDate()} 주</a> <small>${pctTxt(weekStat(mon).done, weekStat(mon).planned)}</small></h4>
+          ${weekGoals(mon).map(g => goalRow(g, mg(M).concat(mg(mon.slice(0, 7))).filter((v, i, a) => a.indexOf(v) === i))).join("")}
+          <form class="addg" data-add="week" data-period="${mon}"><input placeholder="＋ 주간 목표" maxlength="40"><button class="btn">추가</button></form></div>`).join("")}</section>
+    </div></div>`;
+}
+function addGoal(level, period, title){
+  title = title.trim(); if (!title) return;
+  const g = { id: uuid(), user_id: S.user ? S.user.id : null, level, period: String(period), parent_id: null, title, color: "", target: level === "week" ? 3 : null, done: false, sort: S.goals.filter(x => x.level === level && x.period === String(period)).length, created_at: new Date().toISOString() };
+  if (level === "month") { const ys = S.goals.filter(y => y.level === "year" && y.period === period.slice(0, 4)); if (ys.length === 1) g.parent_id = ys[0].id; }
+  if (level === "week") { const yms = [period.slice(0, 7), addD(period, 6).slice(0, 7), S.view === "goals" ? S.goalMonth : ""]; const ms = S.goals.filter(y => y.level === "month" && yms.includes(y.period)); if (ms.length === 1) g.parent_id = ms[0].id; }
+  S.goals.push(g); queue("planner_goals", g); paint();
+}
+
+// ---------- 설정 · 코치 모달 ----------
+function openModal(html){ let m = $("#modal"); m.innerHTML = `<div class="mbg" data-act="close"></div><div class="mbox card">${html}</div>`; m.classList.add("on"); }
+function closeModal(){ $("#modal").classList.remove("on"); $("#modal").innerHTML = ""; S.modal = null; }
+function settingsHtml(){
+  return `<h2>설정</h2>
+    <p>${S.local ? "이 기기에만 저장하는 모드예요." : `로그인: <b>${esc(S.user && S.user.email)}</b><br><span class="note">아이폰·아이패드·맥에서 같은 계정으로 열면 실시간으로 맞춰져요.</span>`}</p>
+    <div class="row"><span>화면</span><span><button class="chip${document.documentElement.dataset.theme !== "dark" ? " on" : ""}" data-theme="paper">종이</button> <button class="chip${document.documentElement.dataset.theme === "dark" ? " on" : ""}" data-theme="dark">다크</button></span></div>
+    <div class="row"><span>마우스·손가락 필기</span><button class="chip${Ink.mode ? " on" : ""}" data-act="inkmode">${Ink.mode ? "켜짐" : "꺼짐"}</button></div>
+    <p class="note">애플펜슬은 언제나 바로 써져요. 손바닥이 닿는 건 무시하고, 손가락으로는 화면을 넘길 수 있어요.</p>
+    <div class="row"><span></span><span>${S.local ? `<button class="btn" data-act="logout">로그인하기</button>` : `<button class="btn" data-act="logout">로그아웃</button>`} <button class="btn primary" data-act="close">닫기</button></span></div>`;
+}
+function coachHtml(){
+  const c = S.coach;
+  return `<h2>✦ AI 코치 <small>${pd(S.day).getMonth() + 1}/${pd(S.day).getDate()}</small></h2>
+    <p class="note">오늘 할 일을 줄마다 적으면 6블럭으로 나눠 주고, 꼭 지켜야 할 ★코어 블럭을 추천해요.</p>
+    <textarea id="coach-in" rows="5" placeholder="기획서 초안 쓰기&#10;운동&#10;영어 쉐도잉 30분&#10;장보기, 빨래&#10;포트폴리오 수정">${esc(c ? c.tasks : "")}</textarea>
+    <div class="row"><span></span><button class="btn primary" data-act="askcoach" ${S.coachBusy ? "disabled" : ""}>${S.coachBusy ? "배분하는 중…" : "6블럭으로 나누기"}</button></div>
+    ${c ? `<div class="coach-out">${c.blocks.map(b => `<div class="cb t-${b.tag}"><span class="per">${SLOTS[b.slot]}</span><b>${b.tag === "core" ? "★ " : ""}${esc(b.keyword || "—")}</b><small>${esc([b.time_hint, b.detail].filter(Boolean).join(" · "))}</small>${b.reason ? `<em>${esc(b.reason)}</em>` : ""}</div>`).join("")}
+      ${(c.overflow || []).length ? `<p class="note">못 넣은 일 → 미룬 일로: ${c.overflow.map(esc).join(", ")}</p>` : ""}
+      ${c.tip ? `<p class="tip">💡 ${esc(c.tip)}</p>` : ""}
+      <div class="row"><button class="btn" data-act="applyall">전부 덮어쓰기</button><button class="btn primary" data-act="applyempty">빈 블럭에만 넣기</button></div></div>` : ""}`;
+}
+function paintCoach(){ if (S.modal === "coach") { const v = ($("#coach-in") || {}).value; openModal(coachHtml()); if (v != null && !S.coach) $("#coach-in").value = v; } }
+
+// ---------- 로그인 ----------
+function loginHtml(){
+  return `<div class="login card"><span class="logo big" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i></span><h1>Block 6</h1><p class="note">하루를 6개의 큰 행동 덩어리로. 아이폰·아이패드·맥에서 실시간으로 이어져요.</p>
+    ${sb ? `<form id="login"><input id="em" type="email" placeholder="이메일" autocomplete="username" required><input id="pw" type="password" placeholder="비밀번호" autocomplete="current-password" required><button class="btn primary">로그인</button></form>
+    <p class="note">Money·Life Hub와 같은 계정이에요.</p>` : ""}
+    <button class="btn ghost" data-act="local">로그인 없이 이 기기에서만 쓰기</button></div>`;
+}
+
+// ---------- 그리기 ----------
+function paint(){
+  const app = $("#app");
+  document.body.dataset.layout = layout();
+  if (!S.ready) { app.innerHTML = `<div class="boot"><span class="logo big"><i></i><i></i><i></i><i></i><i></i><i></i></span></div>`; return; }
+  if (!S.user && !S.local) { app.innerHTML = loginHtml(); return; }
+  const L = layout();
+  const body = S.view === "week" ? weekHtml() : S.view === "goals" ? goalsHtml() : dayHtml();
+  app.innerHTML = `${topHtml()}<main class="wrap v-${S.view}">${body}</main>${L === "phone" ? bottomHtml() : ""}`;
+  $("#inbox") && ($("#inbox").innerHTML = inboxHtml());
+  mountInk();
+  setSync(S.sync);
+}
+// 입력 중이면 통째로 다시 그리지 않아요
+function paintSoft(){
+  const a = document.activeElement;
+  if (a && a.matches && a.matches("input,textarea,select") && $("#app").contains(a)) {
+    if (S.view === "day") { refreshSide(); }
+    return;
+  }
+  if (S.view === "day") { refreshSide(); paintBlocks(); patchDay(); } else paint();
+}
+function refreshSide(){
+  const mon = monday(S.day);
+  $$(".report").forEach(el => { el.outerHTML = reportHtml(mon); });
+  const ring = $(".ring"); if (ring) { const st = dayStat(S.day); ring.style.setProperty("--p", st.planned ? st.done / st.planned : 0); ring.innerHTML = `<b>${st.done}<small>/${st.planned || 6}</small></b>`; }
+  const cal = $(".cal"); if (cal && layout() === "mac") { const side = cal.parentElement; side.innerHTML = calHtml(); }
+}
+function paintBlocks(){
+  const box = $("#blocks"); if (!box) return;
+  $$(".blk", box).forEach(card => {
+    const i = Number(card.dataset.slot);
+    if (card.contains(document.activeElement) || card.querySelector(".sheet")._ink?.busy()) {   // 입력 중인 블럭은 필기만 갱신
+      const b = (S.blocks[S.day] || [])[i]; const s = card.querySelector(".sheet"); s._ink && s._ink.setDoc(b && b.ink); return;
+    }
+    const tmp = document.createElement("div"); tmp.innerHTML = blockHtml(i); card.replaceWith(tmp.firstElementChild);
+  });
+  mountInk(box);
+  refreshSide();
+}
+function patchDay(){
+  const d = S.days[S.day] || {};
+  $$("[data-day]").forEach(el => { if (el !== document.activeElement && el.value !== (d[el.dataset.day] || "")) el.value = d[el.dataset.day] || ""; });
+  $$("[data-mood]").forEach(b => b.classList.toggle("on", Number(b.dataset.mood) === d.mood));
+  const ib = $("#inbox"); if (ib) ib.innerHTML = inboxHtml();
+  $$('.sheet[data-ink="day"], .sheet[data-ink="note"]').forEach(s => s._ink && s._ink.setDoc(s.dataset.ink === "day" ? d.ink : d.note_ink));
+}
+function mountInk(root = document){
+  $$(".sheet[data-ink]", root).forEach(el => {
+    if (el._ink) return;
+    const kind = el.dataset.ink, day = S.day;
+    if (kind === "blk") {
+      const i = Number(el.dataset.i), b = (S.blocks[day] || [])[i];
+      attach(el, { key: b ? "b:" + b.id : `b:${day}:${i}`, doc: b && b.ink, ar: BLOCK_AR, onChange: doc => { const row = ensureBlock(day, i); row.ink = doc; queue("planner_blocks", row); } });
+    } else {
+      const d = S.days[day] || {}, f = kind === "day" ? "ink" : "note_ink";
+      attach(el, { key: `${kind}:${day}`, doc: d[f], ar: kind === "day" ? FOCUS_AR : NOTE_AR, onChange: doc => { const row = ensureDay(day); row[f] = doc; queue("planner_days", row); } });
+    }
+  });
+}
+Ink.on(() => {
+  $$(".inkbar").forEach(el => { el.outerHTML = inkbarHtml(); });
+  const b = $('.bottom [data-act="inkpanel"]'); if (b) b.classList.toggle("on", Ink.mode);
+});
+
+// ---------- 이벤트 ----------
+const app = document.getElementById("app");
+app.addEventListener("input", e => {
+  const t = e.target;
+  if (t.dataset.f && t.dataset.i != null) {
+    const row = ensureBlock(S.day, Number(t.dataset.i));
+    if (t.dataset.f === "goal_id") return;
+    row[t.dataset.f] = t.value;
+    if (t.dataset.f === "keyword") t.closest(".blk").classList.toggle("empty", !t.value.trim());
+    queue("planner_blocks", row); return;
+  }
+  if (t.dataset.day) { const d = ensureDay(S.day); d[t.dataset.day] = t.value; queue("planner_days", d); return; }
+  if (t.dataset.g && t.dataset.gid) {
+    const g = S.goals.find(x => x.id === t.dataset.gid); if (!g) return;
+    if (t.dataset.g === "title") { g.title = t.value; queue("planner_goals", g); }
+    if (t.dataset.g === "target") { g.target = t.value === "" ? null : Math.max(0, Math.min(42, parseInt(t.value) || 0)); queue("planner_goals", g); }
+  }
+});
+app.addEventListener("change", e => {
+  const t = e.target;
+  if (t.dataset.f === "goal_id") { const row = ensureBlock(S.day, Number(t.dataset.i)); row.goal_id = t.value || null; queue("planner_blocks", row); paintBlocks(); return; }
+  if (t.dataset.g === "parent_id") { const g = S.goals.find(x => x.id === t.dataset.gid); if (g) { g.parent_id = t.value || null; queue("planner_goals", g); paint(); } return; }
+  if (t.dataset.g === "target") paintSoft();
+});
+app.addEventListener("keydown", e => {
+  if (e.target.id === "qa" && e.key === "Enter" && !e.isComposing) { e.preventDefault(); quickAdd(e.target.value); e.target.value = ""; }
+  if (e.target.classList.contains("kw") && e.key === "Enter" && !e.isComposing) { e.preventDefault(); const n = e.target.closest(".blk").querySelector(".dt"); n && n.focus(); }
+});
+app.addEventListener("submit", async e => {
+  e.preventDefault();
+  if (e.target.id === "login") {
+    const btn = e.target.querySelector("button"); btn.disabled = true;
+    const { error } = await sb.auth.signInWithPassword({ email: $("#em").value.trim(), password: $("#pw").value });
+    btn.disabled = false; if (error) toast("로그인 실패: " + error.message);
+    return;
+  }
+  const f = e.target.closest(".addg"); if (f) { const i = f.querySelector("input"); addGoal(f.dataset.add, f.dataset.period, i.value); }
+});
+document.addEventListener("click", e => {
+  const t = e.target.closest("button, a"); if (!t) return;
+  const A = t.dataset;
+  if (A.go) { e.preventDefault(); go(A.go); return; }
+  if (A.goweek) { location.hash = `#/week?d=${A.goweek}`; return; }
+  if (A.ink) { const [k, c] = A.ink.split(":"); Ink.setTool(c ? { kind: k, color: c } : { kind: k }); return; }
+  if (A.tag) { const row = ensureBlock(S.day, Number(A.i)); row.tag = A.tag; queue("planner_blocks", row); paintBlocks(); return; }
+  if (A.st) { setStatus(Number(A.i), A.st); return; }
+  if (A.place) { placeInbox(A.place); return; }
+  if (A.unbox) { const d = ensureDay(S.day); d.inbox = (d.inbox || []).filter(x => x.id !== A.unbox); queue("planner_days", d); patchDay(); return; }
+  if (A.mood) { const d = ensureDay(S.day); d.mood = d.mood === Number(A.mood) ? null : Number(A.mood); queue("planner_days", d); patchDay(); return; }
+  if (A.gdone) { const g = S.goals.find(x => x.id === A.gdone); if (g) { g.done = !g.done; queue("planner_goals", g); paint(); } return; }
+  if (A.gdel) { const g = S.goals.find(x => x.id === A.gdel); if (g && confirm(`'${g.title}' 목표를 지울까요?`)) delGoal(g.id).then(paint); return; }
+  if (A.month) { S.goalMonth = A.month; loadMonth(A.month).catch(() => {}).then(paint); return; }
+  if (A.year) { S.goalYear = Number(A.year); S.goalMonth = null; paint(); return; }
+  if (A.theme) { setTheme(A.theme); paint(); if (S.modal === "settings") openModal(settingsHtml()); return; }
+  switch (A.act) {
+    case "theme": setTheme(document.documentElement.dataset.theme === "dark" ? "paper" : "dark"); paint(); break;
+    case "inkmode": Ink.setMode(!Ink.mode); if (S.modal === "settings") openModal(settingsHtml()); break;
+    case "inkhide": Ink.setHidden(!Ink.hidden); break;
+    case "inkpanel": S.inkPanel = !S.inkPanel; if (S.inkPanel && !Ink.mode) Ink.setMode(true); else if (!S.inkPanel) Ink.setMode(false); paint(); break;
+    case "undo": Ink.undo(); break;
+    case "redo": Ink.redo(); break;
+    case "toggle": { const i = Number(A.i); S.open.has(i) ? S.open.delete(i) : S.open.add(i); t.closest(".blk").classList.toggle("open"); break; }
+    case "note": S.noteOpen = !S.noteOpen; LS.set("b6:noteOpen", S.noteOpen); paint(); break;
+    case "settings": S.modal = "settings"; openModal(settingsHtml()); break;
+    case "coach": S.modal = "coach"; openModal(coachHtml()); setTimeout(() => $("#coach-in") && $("#coach-in").focus(), 50); break;
+    case "askcoach": { const v = $("#coach-in").value.trim(); if (!v) { toast("할 일을 적어 주세요"); return; } S.coach = null; askCoach(v); break; }
+    case "applyall": if (confirm("완료한 블럭을 빼고 오늘 블럭을 AI 배분으로 바꿀까요?")) applyCoach(true); break;
+    case "applyempty": applyCoach(false); break;
+    case "close": closeModal(); break;
+    case "local": S.local = true; LS.set("b6:mode", "local"); start(); break;
+    case "logout": closeModal(); if (S.local) { S.local = false; LS.set("b6:mode", ""); paint(); } else sb.auth.signOut(); break;
+  }
+});
+document.addEventListener("keydown", e => {
+  const typing = e.target.matches && e.target.matches("input,textarea,select");
+  if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "z" && !typing && S.view === "day") { e.preventDefault(); e.shiftKey ? Ink.redo() : Ink.undo(); }
+  if (e.key === "Escape" && S.modal) closeModal();
+});
+
+// 드래그 앤 드롭으로 블럭 순서 바꾸기 (맥)
+let dragFrom = null;
+app.addEventListener("dragstart", e => { const g = e.target.closest && e.target.closest(".grip"); if (!g) return; const card = g.closest(".blk"); dragFrom = Number(card.dataset.slot); card.classList.add("dragging"); e.dataTransfer.effectAllowed = "move"; e.dataTransfer.setData("text/plain", String(dragFrom)); e.dataTransfer.setDragImage(card, 24, 20); });
+app.addEventListener("dragover", e => { if (dragFrom == null) return; const c = e.target.closest(".blk"); if (!c) return; e.preventDefault(); $$(".blk.over").forEach(x => x !== c && x.classList.remove("over")); c.classList.add("over"); });
+app.addEventListener("drop", e => { if (dragFrom == null) return; const c = e.target.closest(".blk"); if (!c) return; e.preventDefault(); const to = Number(c.dataset.slot), from = dragFrom; dragFrom = null; reorder(from, to); });
+app.addEventListener("dragend", () => { dragFrom = null; $$(".blk.dragging,.blk.over").forEach(x => x.classList.remove("dragging", "over")); });
+
+// ---------- 라우팅 ----------
+function go(d){ location.hash = S.view === "week" ? `#/week?d=${d}` : `#/?d=${d}`; }
+async function route(){
+  const h = location.hash.slice(1) || "/", [path, qs] = h.split("?"), q = new URLSearchParams(qs || "");
+  S.view = path.startsWith("/week") ? "week" : path.startsWith("/goals") ? "goals" : "day";
+  if (q.get("d") && /^\d{4}-\d{2}-\d{2}$/.test(q.get("d"))) S.day = q.get("d");
+  else if (S.view === "day" && !q.get("d") && path === "/") S.day = S.day || today();
+  S.inkPanel = false;
+  if (S.user || S.local) {
+    paint();
+    try { await loadAround(S.day); } catch (e) { toast("불러오지 못했어요: " + e.message); }
+  }
+  paint();
+  if (S.view === "day") scrollTo(0, 0);
+}
+addEventListener("hashchange", route);
+let rz; addEventListener("resize", () => { clearTimeout(rz); rz = setTimeout(() => { if (document.body.dataset.layout !== layout() && !(document.activeElement && document.activeElement.matches("input,textarea"))) paint(); }, 200); });
+
+// 다시 돌아오면 최신으로 (실시간 연결이 끊겼을 때 대비)
+document.addEventListener("visibilitychange", async () => {
+  if (document.visibilityState !== "visible" || !S.user || S.local) return;
+  flush();
+  if (S.day !== today() && S.view === "day" && !location.hash.includes("d=")) S.day = today();
+  S.months.clear();
+  try { await Promise.all([loadAround(S.day), loadGoals()]); paintSoft(); } catch (e) {}
+});
+
+// ---------- 시작 ----------
+async function start(){
+  S.ready = true;
+  if (S.local) { S.user = null; await loadGoals(); route(); return; }
+  await Promise.all([loadGoals().catch(() => {}), flush()]);
+  subscribe();
+  route();
+}
+(async () => {
+  if ("ontouchstart" in window && innerWidth < 760) Ink.setMode(false);
+  if (!sb || LS.get("b6:mode", "") === "local") { S.local = true; start(); return; }
+  const { data } = await sb.auth.getSession();
+  S.user = data.session ? data.session.user : null;
+  if (S.user) start(); else { S.ready = true; paint(); }
+  sb.auth.onAuthStateChange((ev, session) => {
+    const u = session ? session.user : null;
+    if (ev === "SIGNED_IN" && u && (!S.user || S.user.id !== u.id)) { S.user = u; S.local = false; LS.set("b6:mode", ""); S.months.clear(); S.blocks = {}; S.days = {}; start(); }
+    if (ev === "SIGNED_OUT") { S.user = null; if (channel) { sb.removeChannel(channel); channel = null; } S.blocks = {}; S.days = {}; S.goals = []; S.months.clear(); paint(); }
+  });
+})();
+paint();

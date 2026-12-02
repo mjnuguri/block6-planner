@@ -1,0 +1,161 @@
+// Block 6 필기 엔진
+// - 텍스트 입력 위에 투명 SVG 필기 레이어를 겹쳐요.
+// - 애플펜슬(pointerType "pen")은 언제나 필기, 손가락은 스크롤(손바닥 무시), 마우스·손가락은 "필기 모드"일 때만.
+// - 좌표는 필기면 가로·세로 0~1로 정규화해 저장 → 어느 기기에서든 같은 위치·비율로 그려져요.
+import { getStroke } from "./vendor/perfect-freehand.mjs";
+
+const R = 1000;                        // 그릴 때 쓰는 기준 폭 (viewBox)
+const PENS = { pen: { w: 0.0042 }, hl: { w: 0.022 } };
+const rid = () => Math.random().toString(36).slice(2, 10);
+const r4 = n => Math.round(n * 10000) / 10000;
+
+export const Ink = {
+  tool: { kind: "pen", color: "k" },   // kind: pen | hl | eraser · color: 색 토큰 (k 검정, b 파랑, r 빨강, y 노랑, m 민트, p 핑크)
+  mode: false,          // 마우스·손가락으로도 필기
+  hidden: false,
+  last: null,           // 마지막으로 쓴 필기면 (실행 취소 대상)
+  hist: new Map(),      // key → { undo: [], redo: [] }
+  penAt: 0,             // 펜을 마지막으로 쓴 시각 (손바닥 무시용)
+  listeners: new Set(),
+  on(fn) { this.listeners.add(fn); },
+  emit() { this.listeners.forEach(f => f()); },
+  setTool(t) { Object.assign(this.tool, t); this.emit(); },
+  setMode(v) { this.mode = v; document.body.classList.toggle("inking", v); this.emit(); },
+  setHidden(v) { this.hidden = v; document.body.classList.toggle("ink-hidden", v); this.emit(); },
+  canUndo() { const h = this.last && this.hist.get(this.last.key); return !!(h && h.undo.length); },
+  canRedo() { const h = this.last && this.hist.get(this.last.key); return !!(h && h.redo.length); },
+  undo() { this.last && this.last.undo(); },
+  redo() { this.last && this.last.redo(); },
+};
+
+export function emptyDoc(ar) { return { v: 1, ar, strokes: [] }; }
+
+// 획 하나 → SVG path
+function pathOf(s, ar) {
+  const H = R / ar;
+  const pts = s.p.map(q => [q[0] * R, q[1] * H, q[2] ?? 0.5]);
+  const hl = s.t === "hl";
+  const outline = getStroke(pts, {
+    size: (s.w || PENS[s.t || "pen"].w) * R,
+    thinning: hl ? 0 : 0.62, smoothing: 0.55, streamline: hl ? 0.6 : 0.42,
+    simulatePressure: !s.pr, last: true,
+    start: { cap: true }, end: { cap: true },
+  });
+  if (!outline.length) return "";
+  const d = outline.reduce((acc, [x0, y0], i, a) => { const [x1, y1] = a[(i + 1) % a.length]; acc.push(x0.toFixed(1), y0.toFixed(1), ((x0 + x1) / 2).toFixed(1), ((y0 + y1) / 2).toFixed(1)); return acc; }, ["M", ...outline[0].map(n => n.toFixed(1)), "Q"]);
+  return d.join(" ") + " Z";
+}
+
+// 필기면 붙이기. el: position:relative 인 요소(가로:세로 = ar 로 고정)
+export function attach(el, { key, doc, ar, onChange }) {
+  ar = (doc && doc.ar) || ar;
+  let D = doc && Array.isArray(doc.strokes) ? { v: 1, ar, strokes: doc.strokes.slice() } : emptyDoc(ar);
+  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  svg.setAttribute("class", "ink-layer");
+  svg.setAttribute("viewBox", `0 0 ${R} ${(R / ar).toFixed(2)}`);
+  svg.setAttribute("preserveAspectRatio", "none");
+  el.classList.add("ink-surface");
+  el.appendChild(svg);
+  if (!Ink.hist.has(key)) Ink.hist.set(key, { undo: [], redo: [] });
+  const H = () => Ink.hist.get(key);
+
+  const draw = () => {
+    svg.innerHTML = D.strokes.map(s => `<path data-id="${s.id}" class="${s.t === "hl" ? "hl" : "pen"} c-${s.c}" d="${pathOf(s, ar)}"/>`).join("");
+  };
+  draw();
+
+  const commit = op => { H().undo.push(op); if (H().undo.length > 200) H().undo.shift(); H().redo.length = 0; Ink.last = api; onChange && onChange(api.doc()); Ink.emit(); };
+
+  let cur = null, curPath = null, pid = null, erasing = null;
+  const pos = e => { const r = el.getBoundingClientRect(); return [Math.min(1, Math.max(0, (e.clientX - r.left) / r.width)), Math.min(1, Math.max(0, (e.clientY - r.top) / r.height))]; };
+  const accepts = e => {
+    if (Ink.hidden) return false;
+    if (e.pointerType === "pen") return true;
+    if (e.pointerType === "touch") return Ink.mode && Date.now() - Ink.penAt > 800;   // 펜 쓰는 중 손바닥 무시
+    return Ink.mode && e.button === 0;
+  };
+
+  const eraseAt = (x, y) => {
+    const rad = 0.018, W = 1, Hh = 1 / ar;
+    const hit = D.strokes.filter(s => s.p.some(q => Math.hypot((q[0] - x) * W, (q[1] - y) * Hh) < rad));
+    if (!hit.length) return;
+    const ids = new Set(hit.map(s => s.id));
+    D.strokes = D.strokes.filter(s => !ids.has(s.id));
+    erasing.push(...hit); draw();
+  };
+
+  const down = e => {
+    if (!accepts(e)) return;
+    if (e.pointerType === "pen") Ink.penAt = Date.now();
+    if (pid != null) return;
+    e.preventDefault(); e.stopPropagation();
+    if (document.activeElement && el.contains(document.activeElement)) document.activeElement.blur();
+    pid = e.pointerId;
+    try { el.setPointerCapture(pid); } catch (_) {}
+    const [x, y] = pos(e);
+    if (Ink.tool.kind === "eraser") { erasing = []; eraseAt(x, y); return; }
+    const t = Ink.tool.kind === "hl" ? "hl" : "pen";
+    const pr = e.pointerType === "pen" && e.pressure > 0;
+    cur = { id: rid(), t, c: Ink.tool.color, w: PENS[t].w, pr: pr ? 1 : 0, p: [[r4(x), r4(y), r4(pr ? e.pressure : 0.5)]] };
+    curPath = document.createElementNS("http://www.w3.org/2000/svg", "path");
+    curPath.setAttribute("class", `${t === "hl" ? "hl" : "pen"} c-${cur.c}`);
+    svg.appendChild(curPath);
+  };
+  const move = e => {
+    if (e.pointerId !== pid) return;
+    e.preventDefault();
+    if (e.pointerType === "pen") Ink.penAt = Date.now();
+    const evs = e.getCoalescedEvents ? e.getCoalescedEvents() : [e];
+    for (const ev of (evs.length ? evs : [e])) {
+      const [x, y] = pos(ev);
+      if (erasing) { eraseAt(x, y); continue; }
+      if (!cur) continue;
+      const l = cur.p[cur.p.length - 1];
+      if (Math.abs(l[0] - x) < 0.0008 && Math.abs(l[1] - y) < 0.0008) continue;
+      cur.p.push([r4(x), r4(y), r4(cur.pr ? (ev.pressure || 0.5) : 0.5)]);
+    }
+    if (cur) curPath.setAttribute("d", pathOf(cur, ar));
+  };
+  const up = e => {
+    if (e.pointerId !== pid) return;
+    pid = null;
+    try { el.releasePointerCapture(e.pointerId); } catch (_) {}
+    if (erasing) { const gone = erasing; erasing = null; if (gone.length) commit({ type: "del", strokes: gone }); return; }
+    if (!cur) return;
+    const s = cur; cur = null; curPath = null;
+    if (s.p.length === 1) s.p.push([r4(s.p[0][0] + 0.001), s.p[0][1], s.p[0][2]]);   // 점 찍기
+    D.strokes.push(s); draw(); commit({ type: "add", strokes: [s] });
+  };
+
+  el.addEventListener("pointerdown", down, { capture: true });
+  el.addEventListener("pointermove", move);
+  el.addEventListener("pointerup", up);
+  el.addEventListener("pointercancel", up);
+  // iPadOS Safari: 펜슬이 화면을 스크롤하지 않게 (손가락은 그대로 스크롤)
+  const stylusGuard = e => { const t = e.touches && e.touches[0]; if ((t && t.touchType === "stylus" && !Ink.hidden) || pid != null) e.preventDefault(); };
+  el.addEventListener("touchstart", stylusGuard, { passive: false });
+  el.addEventListener("touchmove", stylusGuard, { passive: false });
+
+  const api = {
+    key, el,
+    doc: () => ({ v: 1, ar, strokes: D.strokes }),
+    // 다른 기기에서 바뀐 내용 반영 (쓰는 중이면 건너뜀)
+    setDoc(doc) { if (pid != null) return false; D = { v: 1, ar, strokes: (doc && doc.strokes) ? doc.strokes.slice() : [] }; draw(); return true; },
+    undo() {
+      const op = H().undo.pop(); if (!op) return;
+      const ids = new Set(op.strokes.map(s => s.id));
+      if (op.type === "add") D.strokes = D.strokes.filter(s => !ids.has(s.id)); else D.strokes.push(...op.strokes);
+      H().redo.push(op); draw(); onChange && onChange(api.doc()); Ink.emit();
+    },
+    redo() {
+      const op = H().redo.pop(); if (!op) return;
+      const ids = new Set(op.strokes.map(s => s.id));
+      if (op.type === "add") D.strokes.push(...op.strokes); else D.strokes = D.strokes.filter(s => !ids.has(s.id));
+      H().undo.push(op); draw(); onChange && onChange(api.doc()); Ink.emit();
+    },
+    clear() { if (!D.strokes.length) return; const all = D.strokes; D.strokes = []; draw(); commit({ type: "del", strokes: all }); },
+    busy: () => pid != null,
+  };
+  el._ink = api;
+  return api;
+}

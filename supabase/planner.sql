@@ -1,0 +1,94 @@
+-- Block 6 플래너: Supabase SQL Editor에서 한 번 실행하세요. (여러 번 실행해도 안전해요)
+-- 모든 테이블은 본인 데이터만 읽고 쓸 수 있어요 (auth.uid() = user_id).
+--
+-- [필기(ink) 데이터 형식] planner_days.ink / note_ink, planner_blocks.ink 에 jsonb로 저장해요.
+--   { "v": 1, "ar": 3.2,               -- 필기면의 가로:세로 비율 (모든 기기에서 같은 비율로 그려요)
+--     "strokes": [ { "id": "k3x9a1",    -- 획 고유 id (지우기·동기화 병합용)
+--                    "t": "pen" | "hl", -- 펜 / 형광펜
+--                    "c": "k",          -- 색 토큰: k 검정 · b 파랑 · r 빨강 · y 노랑 · m 민트 · p 핑크 (테마에 맞춰 그려요)
+--                    "w": 0.0042,       -- 굵기 (필기면 가로 폭 대비 비율)
+--                    "pr": 1,           -- 1이면 실제 필압(애플펜슬), 0이면 속도로 흉내
+--                    "p": [[x, y, pressure], ...] } ] }
+--   x, y 는 필기면 가로·세로 기준 0~1로 정규화한 상대 좌표, pressure 는 0~1 필압이에요.
+--   그래서 아이패드에서 쓴 손글씨가 맥북·아이폰에서도 같은 위치·같은 비율로 보여요.
+
+create or replace function public.touch_updated_at() returns trigger language plpgsql as $$
+begin new.updated_at := now(); return new; end $$;
+
+-- 목표: 연간 → 월간 핵심 키워드 → 주간 블럭 배분
+create table if not exists public.planner_goals (
+  id          uuid primary key default gen_random_uuid(),
+  user_id     uuid not null default auth.uid() references auth.users(id) on delete cascade,
+  level       text not null check (level in ('year','month','week')),
+  period      text not null,               -- year: '2027' · month: '2027-01' · week: '2027-01-04'(그 주 월요일)
+  parent_id   uuid references public.planner_goals(id) on delete set null,  -- 월간→연간, 주간→월간
+  title       text not null default '',    -- 목표 / 핵심 키워드
+  color       text not null default '',
+  target      int check (target is null or target between 0 and 42),  -- 주간: 이번 주에 배정할 블럭 수
+  done        boolean not null default false,
+  sort        int not null default 0,
+  created_at  timestamptz not null default now(),
+  updated_at  timestamptz not null default now()
+);
+create index if not exists planner_goals_user on public.planner_goals (user_id, level, period);
+drop trigger if exists trg_planner_goals_touch on public.planner_goals;
+create trigger trg_planner_goals_touch before update on public.planner_goals for each row execute function public.touch_updated_at();
+
+-- 하루 페이지: 오늘의 한 줄, 미룬 일 보관함, 자유 필기 노트, 하루 회고
+create table if not exists public.planner_days (
+  id          uuid primary key default gen_random_uuid(),
+  user_id     uuid not null default auth.uid() references auth.users(id) on delete cascade,
+  day         date not null,
+  focus       text not null default '',          -- 오늘의 한 줄 (가장 중요한 것)
+  inbox       jsonb not null default '[]'::jsonb, -- 블럭에 아직 못 넣은 일 [{id, text, from}]
+  note_text   text not null default '',          -- 자유 노트(타이핑)
+  note_ink    jsonb not null default '{}'::jsonb, -- 자유 노트(필기)
+  ink         jsonb not null default '{}'::jsonb, -- 하루 페이지 상단 필기
+  review      text not null default '',          -- 하루 회고
+  mood        int check (mood is null or mood between 1 and 5),
+  created_at  timestamptz not null default now(),
+  updated_at  timestamptz not null default now(),
+  unique (user_id, day)
+);
+drop trigger if exists trg_planner_days_touch on public.planner_days;
+create trigger trg_planner_days_touch before update on public.planner_days for each row execute function public.touch_updated_at();
+
+-- 6블럭: slot 0~5 = 오전1·오전2·오후1·오후2·저녁1·저녁2
+create table if not exists public.planner_blocks (
+  id          uuid primary key default gen_random_uuid(),
+  user_id     uuid not null default auth.uid() references auth.users(id) on delete cascade,
+  day         date not null,
+  slot        int not null check (slot between 0 and 5),
+  keyword     text not null default '',          -- 행동 키워드 (먼저 적는 것)
+  detail      text not null default '',          -- 메모 / 세부 할 일
+  time_hint   text not null default '',          -- 선택: '09:00-11:00'
+  tag         text not null default 'normal' check (tag in ('core','normal','rest')),
+  status      text not null default 'todo' check (status in ('todo','doing','done','moved')),
+  goal_id     uuid references public.planner_goals(id) on delete set null,  -- 주간 목표 배분
+  check_note  text not null default '',          -- Check: 한 줄 회고
+  act_note    text not null default '',          -- Act: 다음엔 이렇게
+  ink         jsonb not null default '{}'::jsonb, -- 블럭 위 필기
+  moved_to    date,
+  created_at  timestamptz not null default now(),
+  updated_at  timestamptz not null default now(),
+  constraint planner_blocks_slot_uq unique (user_id, day, slot) deferrable initially deferred
+);
+create index if not exists planner_blocks_user_day on public.planner_blocks (user_id, day);
+drop trigger if exists trg_planner_blocks_touch on public.planner_blocks;
+create trigger trg_planner_blocks_touch before update on public.planner_blocks for each row execute function public.touch_updated_at();
+
+-- 권한과 RLS
+do $$
+declare t text;
+begin
+  foreach t in array array['planner_goals','planner_days','planner_blocks'] loop
+    execute format('alter table public.%I enable row level security', t);
+    execute format('drop policy if exists "own rows" on public.%I', t);
+    execute format('create policy "own rows" on public.%I for all to authenticated using (auth.uid() = user_id) with check (auth.uid() = user_id)', t);
+    execute format('grant select, insert, update, delete on public.%I to authenticated', t);
+    -- 실시간 동기화 (다른 기기에서 바뀌면 바로 반영)
+    if not exists (select 1 from pg_publication_tables where pubname = 'supabase_realtime' and schemaname = 'public' and tablename = t) then
+      execute format('alter publication supabase_realtime add table public.%I', t);
+    end if;
+  end loop;
+end $$;
