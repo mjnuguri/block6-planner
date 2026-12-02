@@ -36,15 +36,13 @@ h3 { font-size: 14px; font-weight: 700; color: var(--sub); margin-bottom: 10px; 
 h3 small, h2 small { color: var(--mute); font-weight: 500; font-size: 12px; }
 h4 { font-size: 13px; color: var(--sub); margin: 14px 0 6px; }
 
-/* 로고: 3×2 블럭 */
-.logo { display: inline-grid; grid-template-columns: repeat(3, 6px); grid-auto-rows: 6px; gap: 2px; }
-.logo i { background: var(--text); border-radius: 1.5px; }
-.logo i:nth-child(2) { background: var(--core); }
-.logo i:nth-child(6) { background: var(--rest); }
-.logo.big { grid-template-columns: repeat(3, 18px); grid-auto-rows: 18px; gap: 5px; }
-.logo.big i { border-radius: 4px; }
+/* 로고: 노트에 펜으로 쓰는 모양 */
+.mark { display: inline-block; width: 28px; height: 28px; flex: none; }
+.mark svg { width: 100%; height: 100%; display: block; border-radius: 7px; box-shadow: 0 0 0 1px var(--line); }
+.mark.big { width: 76px; height: 76px; }
+.mark.big svg { border-radius: 18px; box-shadow: 0 0 0 1px var(--line), var(--shadow); }
 .boot { display: grid; place-items: center; min-height: 80vh; }
-.boot .logo { animation: pulse 1.2s ease-in-out infinite; }
+.boot .mark { animation: pulse 1.2s ease-in-out infinite; }
 @keyframes pulse { 50% { opacity: .4; } }
 
 /* 카드 */

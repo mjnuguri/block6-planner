@@ -1,8 +1,11 @@
-// Block 6 — 하루 6블럭 하이브리드 플래너 (아이폰·아이패드·맥 실시간 동기화)
-import { Ink, attach } from "./ink.js?v=2";
+// Inkday — 하루 6블럭 하이브리드 플래너 (아이폰·아이패드·맥 실시간 동기화)
+import { Ink, attach } from "./ink.js?v=3";
 
 const CFG = window.MONEYBOOK_CONFIG || {};
 const sb = CFG.supabaseUrl && window.supabase ? window.supabase.createClient(CFG.supabaseUrl, CFG.supabaseAnonKey, { auth: { persistSession: true, autoRefreshToken: true } }) : null;
+
+const MARK = `<svg viewBox="0 0 100 100" aria-hidden="true"><rect width="100" height="100" rx="22" fill="#F4EFE4"/><rect x="20" y="15" width="52" height="70" rx="8" fill="#FFFDF7"/><path d="M28 15h4v70h-4a8 8 0 0 1-8-8V23a8 8 0 0 1 8-8z" fill="#2F5D50"/><rect x="20" y="15" width="52" height="70" rx="8" fill="none" stroke="#22201C" stroke-width="3.5"/><path d="M40 33H63M40 43H63M40 53H58" stroke="#D5CAB5" stroke-width="3.2" stroke-linecap="round"/><path d="M39 67c3-7 6-7 8 0s5 7 9 0" stroke="#D9542F" stroke-width="3.4" stroke-linecap="round" fill="none"/><g transform="rotate(38 57 67)"><rect x="51.5" y="15" width="11" height="40" rx="3.5" fill="#22201C"/><rect x="51.5" y="47" width="11" height="7" fill="#D9542F"/><path d="M51.5 54h11L57 67z" fill="#22201C"/><path d="M57 59v5" stroke="#FFFDF7" stroke-width="1.2" stroke-linecap="round"/></g></svg>`;
+const APP_NAME = "Inkday";
 
 // ---------- 작은 도구 ----------
 const $ = (s, r = document) => r.querySelector(s);
@@ -311,7 +314,7 @@ function goalColor(g){
 function topHtml(){
   const L = layout();
   return `<header class="top">
-    <a class="brand" href="#/"><span class="logo" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i></span><b>Block 6</b></a>
+    <a class="brand" href="#/"><span class="mark">${MARK}</span><b>${APP_NAME}</b></a>
     <nav class="tabs">${[["day", "오늘", "#/"], ["week", "주간", "#/week"], ["goals", "목표", "#/goals"]].map(([k, t, h]) => `<a href="${h}" class="${S.view === k ? "on" : ""}">${t}</a>`).join("")}</nav>
     <span class="grow"></span>
     ${S.view === "day" && L !== "phone" ? inkbarHtml() : ""}
@@ -530,7 +533,7 @@ function paintCoach(){ if (S.modal === "coach") { const v = ($("#coach-in") || {
 
 // ---------- 로그인 ----------
 function loginHtml(){
-  return `<div class="login card"><span class="logo big" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i></span><h1>Block 6</h1><p class="note">하루를 6개의 큰 행동 덩어리로. 아이폰·아이패드·맥에서 실시간으로 이어져요.</p>
+  return `<div class="login card"><span class="mark big">${MARK}</span><h1>${APP_NAME}</h1>
     ${sb ? `<form id="login"><input id="em" type="email" placeholder="이메일" autocomplete="username" required><input id="pw" type="password" placeholder="비밀번호" autocomplete="current-password" required><button class="btn primary">로그인</button></form>
     <p class="note">Money·Life Hub와 같은 계정이에요.</p>` : ""}
     <button class="btn ghost" data-act="local">로그인 없이 이 기기에서만 쓰기</button></div>`;
@@ -540,7 +543,7 @@ function loginHtml(){
 function paint(){
   const app = $("#app");
   document.body.dataset.layout = layout();
-  if (!S.ready) { app.innerHTML = `<div class="boot"><span class="logo big"><i></i><i></i><i></i><i></i><i></i><i></i></span></div>`; return; }
+  if (!S.ready) { app.innerHTML = `<div class="boot"><span class="mark big">${MARK}</span></div>`; return; }
   if (!S.user && !S.local) { app.innerHTML = loginHtml(); return; }
   const L = layout();
   const body = S.view === "week" ? weekHtml() : S.view === "goals" ? goalsHtml() : dayHtml();
