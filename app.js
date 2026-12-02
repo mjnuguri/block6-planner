@@ -96,7 +96,7 @@ const DATA_F = {
   planner_routines: ["keyword", "detail", "tag", "slot", "dows", "time_hint", "active", "sort"],
   planner_wrongs: ["subject_id", "block_id", "source", "kind", "q", "choices", "answer", "explain", "concept", "my_answer", "wrong_count", "streak", "status", "due", "last_at"],
   planner_recalls: ["subject_id", "block_id", "title", "note", "src_day", "stage", "due", "done", "history"],
-  planner_subjects: ["name", "color", "weekly_goal_min", "exam_name", "exam_date", "total_units", "unit_label", "done_units", "review_days", "active", "sort"],
+  planner_subjects: ["session_min", "rest_min", "name", "color", "weekly_goal_min", "exam_name", "exam_date", "total_units", "unit_label", "done_units", "review_days", "active", "sort"],
 };
 const INK_F = { planner_blocks: ["ink"], planner_days: ["ink", "note_ink", "month_ink"], planner_goals: [], planner_routines: [], planner_subjects: [], planner_recalls: [], planner_wrongs: [] };
 const BASE = {};
@@ -697,6 +697,7 @@ function monthSideHtml(first){
   </section>
   <section class="card"><h3>언제 공부가 잘 되나</h3>
     ${PERIODS.map(([p, ic], k) => `<div class="mk-r"><span class="mk-n">${ic} ${p}</span><span class="mk-b"><i style="width:${M.per[k] / pmax * 100}%"></i></span><small class="num">${fmtH(M.per[k]) || "—"}${focTxt(focRange(first, addD(first, M.n - 1)).per[k])}</small></div>`).join("")}
+    ${focLenHtml(focByLen(first, addD(first, M.n - 1)), true)}
     <h4>주별 집중 시간</h4>
     <div class="mw">${M.weeks.map(w => `<a href="#/week?d=${w.m}" class="mw-c"><span class="bar"><em style="height:${w.t / wmax * 100}%"></em></span><small>${pd(w.m).getMonth() + 1}/${pd(w.m).getDate()}</small><b class="num">${fmtH(w.t) || "·"}</b></a>`).join("")}</div>
   </section>
@@ -804,7 +805,8 @@ function settingsHtml(){
     <div class="row"><span>화면</span><span><button class="chip${document.documentElement.dataset.theme !== "dark" ? " on" : ""}" data-theme="paper">종이</button> <button class="chip${document.documentElement.dataset.theme === "dark" ? " on" : ""}" data-theme="dark">다크</button></span></div>
     <div class="row"><span>반복 블럭 · 요일별 틀</span><button class="chip" data-act="routines">관리하기</button></div>
     <div class="row"><span>🔔 알림<br><small class="note">아침 계획 · 저녁 회고 · 블럭 시작 · 뽀모도로</small></span><button class="chip" data-act="notify">설정하기</button></div>
-    <div class="row"><span>블럭 타이머</span><span><button class="chip${LS.get("b6:tmode", "free") !== "pomo" ? " on" : ""}" data-tmode="free">자유</button> <button class="chip${LS.get("b6:tmode", "free") === "pomo" ? " on" : ""}" data-tmode="pomo">🍅 뽀모도로 25·5</button></span></div>
+    <div class="row"><span>블럭 타이머</span><span><button class="chip${LS.get("b6:tmode", "free") !== "pomo" ? " on" : ""}" data-tmode="free">자유</button> <button class="chip${LS.get("b6:tmode", "free") === "pomo" ? " on" : ""}" data-tmode="pomo">🍅 뽀모도로</button></span></div>
+    <div class="row"><span>뽀모도로 길이<br><small class="note">집중·휴식(분) · 과목마다 따로 정할 수도 있어요</small></span><span class="plen-set">${PLENS.map(p => `<button class="chip${plenTxt(LS.get("b6:plen", [25, 5])) === plenTxt(p) ? " on" : ""}" data-plen="${p.join(",")}">${plenTxt(p)}</button>`).join(" ")} <button class="chip${PLENS.some(p => plenTxt(p) === plenTxt(LS.get("b6:plen", [25, 5]))) ? "" : " on"}" data-plen="custom">${PLENS.some(p => plenTxt(p) === plenTxt(LS.get("b6:plen", [25, 5]))) ? "직접" : `직접 ${plenTxt(LS.get("b6:plen"))}`}</button></span></div>
     <div class="row"><span>마우스·손가락 필기</span><button class="chip${Ink.mode ? " on" : ""}" data-act="inkmode">${Ink.mode ? "켜짐" : "꺼짐"}</button></div>
     <div class="row"><span>손글씨 보정<br><small class="note">낮을수록 펜 끝 그대로 · 새로 쓰는 획부터 적용돼요</small></span><span>${[["끄기", 0], ["약하게", 1], ["강하게", 2]].map(([t, v]) => `<button class="chip${Ink.smooth === v ? " on" : ""}" data-smooth="${v}">${t}</button>`).join(" ")}</span></div>
     <div class="row"><span>펜슬 글씨를 글자로 바꾸지 않기<br><small class="note">아이패드 손글씨 입력(Scribble)이 필기를 가로채지 않게 해요</small></span><button class="chip${Ink.shield ? " on" : ""}" data-act="shield">${Ink.shield ? "켜짐" : "꺼짐"}</button></div>
@@ -1100,6 +1102,16 @@ Ink.on(() => {
 // ---------- 블럭 타이머 ----------
 // 블럭마다 sessions [{s, e, m}]를 기록해요. 진행 중 세션(e=null)은 모든 기기에서 같이 보여요.
 const POMO = 25 * 60, BRK = 5 * 60;
+// 세션 길이: 뽀모도로 세션마다 l(집중 분)·r(휴식 분)을 기록해요. 예전 세션은 25·5.
+const PLENS = [[25, 5], [50, 10], [90, 20]];
+const pomoSec = o => (Number(o && o.l) || 25) * 60;
+const restSec = o => (Number(o && o.r) || 5) * 60;
+function plenFor(b){
+  const sj = subjOf(b);
+  if (sj && sj.session_min) return [sj.session_min, sj.rest_min || Math.max(5, Math.round(sj.session_min / 5))];
+  const v = LS.get("b6:plen", [25, 5]); return Array.isArray(v) && v[0] ? v : [25, 5];
+}
+const plenTxt = ([l, r]) => `${l}·${r}`;
 const sess = b => Array.isArray(b && b.sessions) ? b.sessions : [];
 const openSess = b => sess(b).find(x => !x.e);
 const secOf = x => Math.max(0, ((x.e ? Date.parse(x.e) : Date.now()) - Date.parse(x.s)) / 1000);
@@ -1108,7 +1120,7 @@ const dists = b => Array.isArray(b && b.distractions) ? b.distractions : [];
 const openDist = b => dists(b).find(x => !x.e);
 const distSec = b => dists(b).reduce((t, x) => t + secOf(x), 0);
 const actualSec = b => Math.max(0, grossSec(b) - distSec(b));                       // 순공 시간 (딴짓 뺌)
-const pomoRounds = b => sess(b).filter(x => x.m === "pomo" && x.e && secOf(x) >= POMO - 5).length;
+const pomoRounds = b => sess(b).filter(x => x.m === "pomo" && x.e && secOf(x) >= pomoSec(x) - 5).length;
 // 시간 칸에서 계획 분 읽기: "09:00-11:30", "9-11", "90분", "1.5시간", "2h"
 function planMin(b){
   const t = String((b && b.time_hint) || "").trim(); if (!t) return 0;
@@ -1123,7 +1135,7 @@ const fmtDur = s => { const m = Math.round(s / 60); if (m < 60) return `${m}분`
 function allBlocks(){ const out = []; for (const a of Object.values(S.blocks)) for (const b of a) if (b) out.push(b); return out; }
 const allRunning = () => allBlocks().filter(b => openSess(b));
 const findById = id => allBlocks().find(b => b.id === id);
-const tickText = b => { const o = openSess(b); return o && o.m === "pomo" ? fmtClock(POMO - secOf(o)) : fmtClock(actualSec(b)); };
+const tickText = b => { const o = openSess(b); return o && o.m === "pomo" ? fmtClock(pomoSec(o) - secOf(o)) : fmtClock(actualSec(b)); };
 const nowIsoT = () => new Date(Date.now()).toISOString();
 
 function endDist(b, at){ const x = openDist(b); if (!x) return false; x.e = at || nowIsoT(); b.distractions = dists(b).slice(-120); return true; }
@@ -1134,7 +1146,8 @@ function startTimer(b, mode){
   if (openSess(b)) return;
   mode = mode || LS.get("b6:tmode", "free");
   if (mode === "pomo" && "Notification" in window && Notification.permission === "default") Notification.requestPermission().catch(() => {});
-  b.sessions = [...sess(b), { s: nowIsoT(), e: null, m: mode }];
+  const [pl, pr] = plenFor(b);
+  b.sessions = [...sess(b), mode === "pomo" ? { s: nowIsoT(), e: null, m: mode, l: pl, r: pr } : { s: nowIsoT(), e: null, m: mode }];
   if (b.status !== "done") { b.status = "doing"; b.moved_to = null; }
   S.brk = null; queue("planner_blocks", b); timerChanged();
 }
@@ -1147,9 +1160,9 @@ function finishTimer(b){
 }
 function togglePomo(b){
   const o = openSess(b);
-  if (!o) { const m = LS.get("b6:tmode", "free") === "pomo" ? "free" : "pomo"; LS.set("b6:tmode", m); toast(m === "pomo" ? "🍅 뽀모도로(25분 집중 · 5분 휴식)로 시작해요" : "자유 타이머로 시작해요"); paintFocus(); return; }
+  if (!o) { const m = LS.get("b6:tmode", "free") === "pomo" ? "free" : "pomo"; LS.set("b6:tmode", m); toast(m === "pomo" ? `🍅 뽀모도로(${plenFor(b)[0]}분 집중 · ${plenFor(b)[1]}분 휴식)로 시작해요` : "자유 타이머로 시작해요"); paintFocus(); return; }
   if (o.m === "pomo") { o.m = "free"; queue("planner_blocks", b); LS.set("b6:tmode", "free"); }
-  else { stopSess(b, null, true); b.sessions.push({ s: nowIsoT(), e: null, m: "pomo" }); queue("planner_blocks", b); LS.set("b6:tmode", "pomo"); }
+  else { stopSess(b, null, true); b.sessions.push({ s: nowIsoT(), e: null, m: "pomo", l: plenFor(b)[0], r: plenFor(b)[1] }); queue("planner_blocks", b); LS.set("b6:tmode", "pomo"); }
   timerChanged();
 }
 function timerChanged(){ if (S.view === "day") paintBlocks(); refreshHud(); paintFocus(); paintNet(); tick(true); }
@@ -1175,10 +1188,10 @@ function tick(force){
   const run = allRunning();
   run.forEach(b => {
     const o = openSess(b);
-    if (o.m === "pomo" && secOf(o) >= POMO) {
-      o.e = new Date(Date.parse(o.s) + POMO * 1000).toISOString(); endDist(b, o.e); queue("planner_blocks", b); askRate(b, o);
-      S.brk = { until: Date.now() + BRK * 1000, id: b.id };
-      chime(); notifyLocal("🍅 25분 집중 끝!", "5분 쉬고 다음 라운드를 시작해요");
+    if (o.m === "pomo" && secOf(o) >= pomoSec(o)) {
+      o.e = new Date(Date.parse(o.s) + pomoSec(o) * 1000).toISOString(); endDist(b, o.e); queue("planner_blocks", b); askRate(b, o);
+      S.brk = { until: Date.now() + restSec(o) * 1000, id: b.id };
+      chime(); notifyLocal(`🍅 ${pomoSec(o) / 60}분 집중 끝!`, `${restSec(o) / 60}분 쉬고 다음 라운드를 시작해요`);
       timerChanged();
     }
   });
@@ -1195,7 +1208,7 @@ function tick(force){
   document.title = r0 ? `● ${tickText(r0)} · ${r0.keyword}` : S.brk ? `☕ ${S.brk.over ? "휴식 끝" : fmtClock((S.brk.until - Date.now()) / 1000)} · Inkday` : "Inkday";
 }
 setInterval(() => tick(false), 1000);
-function ringP(b){ const o = openSess(b); if (o && o.m === "pomo") return Math.min(1, secOf(o) / POMO); const p = planMin(b); return p ? Math.min(1, actualSec(b) / 60 / p) : 0; }
+function ringP(b){ const o = openSess(b); if (o && o.m === "pomo") return Math.min(1, secOf(o) / pomoSec(o)); const p = planMin(b); return p ? Math.min(1, actualSec(b) / 60 / p) : 0; }
 
 // 진행 중 막대 (상단 / 아이폰은 하단)
 function hudHtml(){
@@ -1241,9 +1254,10 @@ function paintFocus(){
     <p class="fo-sub">순공 ${fmtDur(a)}${dists(b).length ? ` · 딴짓 ${dists(b).length}회 ${fmtSec(distSec(b))}` : ""}${pm ? ` · 계획 ${fmtDur(pm * 60)}` : ""}${pomoRounds(b) ? ` · 🍅×${pomoRounds(b)}` : ""}</p>
     <div class="fo-btns">
       ${o ? `<button class="btn" data-tmr="pause" data-id="${b.id}">⏸ 일시정지</button>` : S.brk && S.brk.id === b.id ? `<button class="btn primary" data-tmr="next" data-id="${b.id}">🍅 다음 라운드</button>` : `<button class="btn primary" data-tmr="resume" data-id="${b.id}">▶ 계속</button>`}
-      <button class="btn" data-tmr="pomo" data-id="${b.id}">${pomo ? "🍅 뽀모도로 켜짐" : "🍅 뽀모도로"}</button>
+      <button class="btn" data-tmr="pomo" data-id="${b.id}">${pomo ? `🍅 뽀모도로 ${plenTxt(o && o.m === "pomo" ? [o.l || 25, o.r || 5] : plenFor(b))}` : "🍅 뽀모도로"}</button>
       <button class="btn done" data-tmr="done" data-id="${b.id}">✓ 완료</button>
     </div>
+    ${pomo ? plenPickHtml(b, o) : ""}
     ${o ? distBoxHtml(b) : ""}
     ${b.detail ? `<p class="fo-detail">${esc(b.detail)}</p>` : ""}
   </div>`;
@@ -1331,7 +1345,7 @@ function notifyHtml(){
       ${sw("am_on", "☀︎ 아침 계획", "아직 계획을 안 했으면 알려 줘요")}<input type="time" class="ntime" data-nt="am_time" value="${esc(N.am_time)}" ${N.am_on ? "" : "disabled"}>
       ${sw("pm_on", "☾ 저녁 회고", "아직 회고를 안 했으면 알려 줘요")}<input type="time" class="ntime" data-nt="pm_time" value="${esc(N.pm_time)}" ${N.pm_on ? "" : "disabled"}>
       ${sw("blk_on", "⏰ 블럭 시작", "블럭 '시간' 칸에 적은 시작 시각 기준 (예: 09:00-11:00)")}<select class="ntime" data-nt="blk_lead" ${N.blk_on ? "" : "disabled"}>${[0, 5, 10, 15, 30].map(v => `<option value="${v}"${Number(N.blk_lead) === v ? " selected" : ""}>${v ? v + "분 전" : "시작할 때"}</option>`).join("")}</select>
-      ${sw("pomo_on", "🍅 뽀모도로 끝", "앱을 닫아 둬도 25분이 끝나면 알려 줘요")}<span></span>
+      ${sw("pomo_on", "🍅 뽀모도로 끝", "앱을 닫아 둬도 집중 시간이 끝나면 알려 줘요")}<span></span>
     </div>` : ""}
     <div class="row"><span></span><button class="btn primary" data-act="close">닫기</button></div>`;
 }
@@ -1364,7 +1378,7 @@ function weekPayload(mon){
   return { mode: "planner_week", week: mon, days, goals,
     recall: recallWeek(mon),
     wrongs: wrongWeek(mon),
-    focus: (() => { const F = focRange(mon, addD(mon, 6)); return F.n ? { avg: +F.avg.toFixed(1), am: F.per[0] && +F.per[0].toFixed(1), pm: F.per[1] && +F.per[1].toFixed(1), ev: F.per[2] && +F.per[2].toFixed(1), rated: F.n, subjects: [...F.subj].map(([id, v]) => `${(S.subjects.find(x => x.id === id) || {}).name || "?"} ${v.toFixed(1)}`) } : null; })(),
+    focus: (() => { const F = focRange(mon, addD(mon, 6)); return F.n ? { byLength: focByLen(mon, addD(mon, 6)).filter(x => x.n).map(x => `${x.t} ${x.avg.toFixed(1)}(${x.n}세션)`), avg: +F.avg.toFixed(1), am: F.per[0] && +F.per[0].toFixed(1), pm: F.per[1] && +F.per[1].toFixed(1), ev: F.per[2] && +F.per[2].toFixed(1), rated: F.n, subjects: [...F.subj].map(([id, v]) => `${(S.subjects.find(x => x.id === id) || {}).name || "?"} ${v.toFixed(1)}`) } : null; })(),
     net: (() => { const n = netWeek(mon); return { netMin: Math.round(n.net / 60), seatMin: Math.round(n.seat / 60), netRate: n.seat ? Math.round(n.net / n.seat * 100) : null, distractions: n.n, distractMin: Math.round(n.dsec / 60), reasons: n.top.map(([k, v]) => `${DIST[k] || k} ${v.n}회 ${Math.round(v.s / 60)}분`) }; })(),
     stats: { done: w.done, planned: w.planned, core: w.core, coreDone: w.coreDone, moved: w.moved,
       focusMin: Math.round(per.reduce((t, x) => t + x.act, 0) / 60), planMin: Math.round(per.reduce((t, x) => t + x.plan, 0) / 60), am: slotRate(0), pm: slotRate(1), ev: slotRate(2) } };
@@ -1548,6 +1562,7 @@ function subjectsHtml(){
         <label><span>시험일</span><input type="date" data-s="exam_date" data-sid="${x.id}" value="${x.exam_date || ""}" min="${addD(td, -30)}"></label>
         <label><span>범위</span><input type="number" inputmode="numeric" min="0" data-s="total_units" data-sid="${x.id}" value="${x.total_units || ""}" placeholder="총량"><input class="u" data-s="unit_label" data-sid="${x.id}" value="${esc(x.unit_label || "쪽")}" maxlength="6"></label>
         <label><span>한 양</span><input type="number" inputmode="numeric" min="0" data-s="done_units" data-sid="${x.id}" value="${x.done_units || ""}" placeholder="0"><em>${u}</em></label>
+        <label><span>세션 길이</span><select data-s="plen" data-sid="${x.id}"><option value="">기본 (${plenTxt(LS.get("b6:plen", [25, 5]))})</option>${PLENS.map(p => `<option value="${p.join(",")}"${x.session_min === p[0] && (x.rest_min || 0) === p[1] ? " selected" : ""}>🍅 ${p[0]}분 집중 · ${p[1]}분 휴식</option>`).join("")}${x.session_min && !PLENS.some(p => p[0] === x.session_min && p[1] === x.rest_min) ? `<option selected value="${x.session_min},${x.rest_min}">🍅 ${x.session_min}·${x.rest_min}</option>` : ""}</select></label>
         <label><span>복습일</span><input type="number" inputmode="numeric" min="0" max="60" data-s="review_days" data-sid="${x.id}" value="${x.review_days ?? 3}"><em>일 남기기</em></label>
       </div>
       <p class="sj-sum" data-ssum="${x.id}">${sjSumTxt(x, D)}</p>
@@ -1567,7 +1582,8 @@ function sjSumTxt(x, D){
   return parts.join(" · ");
 }
 function setSubj(x, k, v){
-  if (k === "weekly_h") { x.weekly_goal_min = Math.max(0, Math.round((parseFloat(v) || 0) * 60)); }
+  if (k === "plen") { const [l, r] = String(v || "").split(",").map(Number); x.session_min = l || null; x.rest_min = l ? r || null : null; }
+  else if (k === "weekly_h") { x.weekly_goal_min = Math.max(0, Math.round((parseFloat(v) || 0) * 60)); }
   else if (["total_units", "done_units", "review_days"].includes(k)) x[k] = Math.max(0, parseInt(v) || 0);
   else if (k === "exam_date") x[k] = v || null;
   else x[k] = v;
@@ -1790,9 +1806,10 @@ function focDayHtml(d){
 }
 function focWeekHtml(mon){
   const F = focRange(mon, addD(mon, 6)); if (!F.n) return "";
+  const L = focByLen(mon, addD(mon, 6));
   const best = F.per.map((v, k) => [v, k]).filter(([v]) => v).sort((a, c) => c[0] - a[0])[0];
   const sj = [...F.subj].map(([id, v]) => [S.subjects.find(x => x.id === id), v]).filter(([x]) => x).sort((a, c) => c[1] - a[1]);
-  return `<p class="note">${focEmoji(F.avg)} 집중도 <b>${F.avg.toFixed(1)}</b>/5 (${F.n}세션)${best ? ` · ${PERIODS[best[1]][0]}에 가장 잘 돼요 (${best[0].toFixed(1)})` : ""}${sj.length ? ` · ${sj.map(([x, v]) => `${esc(x.name)} ${v.toFixed(1)}`).join(", ")}` : ""}</p>`;
+  return `<p class="note">${focEmoji(F.avg)} 집중도 <b>${F.avg.toFixed(1)}</b>/5 (${F.n}세션)${best ? ` · ${PERIODS[best[1]][0]}에 가장 잘 돼요 (${best[0].toFixed(1)})` : ""}${sj.length ? ` · ${sj.map(([x, v]) => `${esc(x.name)} ${v.toFixed(1)}`).join(", ")}` : ""}</p>${focLenHtml(L)}`;
 }
 
 // ---------- AI 퀴즈 · 오답노트 ----------
@@ -1986,6 +2003,46 @@ function wrongWeekHtml(mon){
   return `<p class="note">📝 오답 새로 ${w.added} · 해결 ${w.solved} · 남음 ${w.open}${w.concepts.length ? ` · 자주 틀림: ${esc(w.concepts.slice(0, 3).join(", "))}` : ""}</p>`;
 }
 
+// 세션 길이 고르기 (집중 화면) — 진행 중인 뽀모도로면 지금 세션에도 바로 적용
+function plenPickHtml(b, o){
+  const cur = o && o.m === "pomo" ? [o.l || 25, o.r || 5] : plenFor(b), sj = subjOf(b);
+  return `<div class="plen"><small>세션 길이${sj && sj.session_min ? ` · ${esc(sj.name)} 기본` : ""}</small><div>${PLENS.map(p => `<button class="chip${plenTxt(p) === plenTxt(cur) ? " on" : ""}" data-plen="${p.join(",")}" data-id="${b.id}">${p[0]}분 · 쉬기 ${p[1]}</button>`).join("")}<button class="chip${PLENS.some(p => plenTxt(p) === plenTxt(cur)) ? "" : " on"}" data-plen="custom" data-id="${b.id}">${PLENS.some(p => plenTxt(p) === plenTxt(cur)) ? "직접" : plenTxt(cur)}</button></div></div>`;
+}
+function setPlen(v, id){
+  let p;
+  if (v === "custom") {
+    const a = prompt("집중 몇 분, 휴식 몇 분? (예: 40 8)", plenFor(id ? findById(id) : null).join(" ")); if (a == null) return;
+    const m = a.match(/(\d+)\D+(\d+)/) || a.match(/(\d+)/); if (!m) return;
+    const l = Math.max(5, Math.min(180, Number(m[1]))), r = Math.max(1, Math.min(60, Number(m[2] || Math.round(l / 5))));
+    p = [l, r];
+  } else p = v.split(",").map(Number);
+  LS.set("b6:plen", p);
+  const b = id && findById(id), o = b && openSess(b);
+  if (o && o.m === "pomo") {
+    o.l = p[0]; o.r = p[1]; queue("planner_blocks", b);
+    if (secOf(o) >= p[0] * 60) toast(`이미 ${p[0]}분이 지났어요 — 곧 이번 라운드가 끝나요`);
+  }
+  if (b && subjOf(b) && subjOf(b).session_min) toast(`${subjOf(b).name} 기본 길이 대신 이번엔 ${plenTxt(p)}로 해요`);
+  if (S.modal === "settings" || $(".plen-set")) openModal(settingsHtml());
+  paintFocus(); tick(true);
+}
+// 세션 길이별 집중도 (실제로 집중한 길이 기준 · 평가한 세션만)
+const LEN_B = [["30분 이하"], ["31~60분"], ["61~90분"], ["90분 넘게"]];
+function focByLen(from, to){
+  const B = LEN_B.map(([t]) => ({ t, w: 0, f: 0, n: 0 }));
+  for (let d = from; d <= to; d = addD(d, 1)) (S.blocks[d] || []).forEach(b => b && sess(b).forEach(x => {
+    if (!x.f || !x.e) return; const m = secOf(x) / 60, k = m <= 30.5 ? 0 : m <= 60.5 ? 1 : m <= 90.5 ? 2 : 3;
+    B[k].w += secOf(x); B[k].f += secOf(x) * x.f; B[k].n++;
+  }));
+  return B.map(x => ({ ...x, avg: x.w ? x.f / x.w : 0 }));
+}
+function focLenHtml(L, card){
+  const has = L.filter(x => x.n); if (!has.length) return "";
+  const best = has.length > 1 ? [...has].sort((a, b) => b.avg - a.avg)[0] : null;
+  const rows = L.map(x => `<div class="mk-r"><span class="mk-n">${x.t}</span><span class="mk-b fl"><i style="width:${x.avg / 5 * 100}%"></i></span><small class="num">${x.n ? `${focEmoji(x.avg)} ${x.avg.toFixed(1)} · ${x.n}회` : "—"}</small></div>`).join("");
+  return `<h4>세션 길이별 집중도</h4>${rows}${best ? `<p class="note">👉 <b>${best.t}</b> 세션에서 집중이 가장 좋아요${best.t === "30분 이하" ? " — 25·5 뽀모도로가 잘 맞아요" : best.t === "31~60분" ? " — 50·10을 써 보세요" : " — 90·20 긴 몰입이 맞아요"}</p>` : `<p class="note">여러 길이로 세션을 평가해 보면 나한테 맞는 길이를 찾아 드려요.</p>`}`;
+}
+
 // ---------- 이벤트 ----------
 const app = document.getElementById("app");
 document.addEventListener("input", e => {
@@ -2003,7 +2060,7 @@ document.addEventListener("input", e => {
   }
   if (t.dataset.s && t.dataset.sid) {
     const x = S.subjects.find(y => y.id === t.dataset.sid); if (!x) return;
-    if (t.type === "date" || t.type === "color") return;   // change에서 처리
+    if (t.type === "date" || t.type === "color" || t.tagName === "SELECT") return;   // change에서 처리
     setSubj(x, t.dataset.s, t.value); return;
   }
   if (t.dataset.f === "units" && t.dataset.i != null) {
@@ -2037,7 +2094,7 @@ document.addEventListener("change", e => {
   const t = e.target;
   if (t.dataset.nt) { saveNotify({ [t.dataset.nt]: t.dataset.nt === "blk_lead" ? Number(t.value) : t.value }); return; }
   if (t.dataset.pp && S.pp) { if (t.dataset.pp !== "z") Ink.setPen(S.pp, { c: Ink.pens[S.pp].c }); return; }
-  if (t.dataset.s && t.dataset.sid && (t.type === "date" || t.type === "color")) { const x = S.subjects.find(y => y.id === t.dataset.sid); if (x) setSubj(x, t.dataset.s, t.value); return; }
+  if (t.dataset.s && t.dataset.sid && (t.type === "date" || t.type === "color" || t.tagName === "SELECT")) { const x = S.subjects.find(y => y.id === t.dataset.sid); if (x) setSubj(x, t.dataset.s, t.value); return; }
   if (t.dataset.f === "subject_id") { const row = ensureBlock(S.day, Number(t.dataset.i)), nv = t.value || null; moveUnits(row.subject_id, nv, Number(row.units) || 0); row.subject_id = nv; queue("planner_blocks", row); paintBlocks(); paintDday(); return; }
   if (t.dataset.f === "goal_id") { const row = ensureBlock(S.day, Number(t.dataset.i)); row.goal_id = t.value || null; queue("planner_blocks", row); paintBlocks(); return; }
   if (t.dataset.r === "slot") { const r = S.routines.find(x => x.id === t.dataset.rid); if (r) { r.slot = Number(t.value); queue("planner_routines", r); } return; }
@@ -2124,6 +2181,7 @@ document.addEventListener("click", e => {
   if (A.rvgoal) { addGoal("week", A.mon, A.rvgoal); toast(`다음 주 목표에 '${A.rvgoal}'를 넣었어요`); if (S.modal === "review") { openModal(weekRevHtml(addD(A.mon, -7))); $(".mbox").classList.add("wz"); } return; }
   if (A.nk) { const v = !(S.notify || NDEF)[A.nk]; saveNotify({ [A.nk]: v }); openModal(notifyHtml()); return; }
   if (A.tmode) { LS.set("b6:tmode", A.tmode); openModal(settingsHtml()); return; }
+  if (A.plen) { setPlen(A.plen, A.id); return; }
   if (A.place) { placeInbox(A.place); repaintWiz(); return; }
   if (A.unbox) { const d = ensureDay(S.day); d.inbox = (d.inbox || []).filter(x => x.id !== A.unbox); queue("planner_days", d); patchDay(); repaintWiz(); return; }
   if (A.mood) { const d = ensureDay(S.day); d.mood = d.mood === Number(A.mood) ? null : Number(A.mood); queue("planner_days", d); patchDay(); $$("#modal [data-mood]").forEach(b => b.classList.toggle("on", Number(b.dataset.mood) === d.mood)); return; }

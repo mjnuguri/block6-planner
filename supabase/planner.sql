@@ -372,3 +372,8 @@ begin
     alter publication supabase_realtime add table public.planner_wrongs;
   end if;
 end $$;
+
+-- ---------- 세션 길이 ----------
+-- 과목마다 뽀모도로 기본 길이(집중·휴식 분). 비워 두면 기기 설정을 따라요.
+alter table public.planner_subjects add column if not exists session_min int;
+alter table public.planner_subjects add column if not exists rest_min int;

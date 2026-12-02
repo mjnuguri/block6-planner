@@ -827,3 +827,11 @@ body[data-layout="phone"] .mc-dots i { width: 1.3cqw; height: 1.3cqw; }
 .wn-a { margin: 0; font-size: 13.5px; } .wn-a s { color: #c2433b; }
 .wn-e { margin: 0; font-size: 13px; color: var(--sub); line-height: 1.5; }
 .wn-f { display: flex; justify-content: space-between; align-items: center; gap: 8px; } .wn-f small { color: var(--mute); font-size: 12px; } .wn-f b { color: #c2433b; }
+
+/* ---------- 세션 길이 ---------- */
+.plen { display: grid; justify-items: center; gap: 6px; margin-top: 12px; }
+.plen small { color: var(--sub); font-weight: 700; font-size: 12px; }
+.plen > div { display: flex; gap: 6px; flex-wrap: wrap; justify-content: center; }
+.plen-set { display: flex; gap: 4px; flex-wrap: wrap; justify-content: flex-end; }
+.sj-g select { flex: 1; min-width: 0; padding: 5px 6px; border-radius: 8px; background: var(--card); color: var(--text); font-size: 13px; }
+.mk-b.fl i { background: color-mix(in srgb, var(--acc) 70%, #d99a1e); }

@@ -11,7 +11,6 @@ webpush.setVapidDetails("https://mjnuguri.github.io/block6-planner/", Deno.env.g
 const CORS = { "Access-Control-Allow-Origin": "*", "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type", "Access-Control-Allow-Methods": "POST, OPTIONS" };
 const json = (b: unknown, status = 200) => new Response(JSON.stringify(b), { status, headers: { ...CORS, "Content-Type": "application/json" } });
 const SLOTS = ["오전 1", "오전 2", "오후 1", "오후 2", "저녁 1", "저녁 2"];
-const POMO_MS = 25 * 60 * 1000;
 
 type Sub = { id: string; user_id: string; endpoint: string; p256dh: string; auth: string };
 type Msg = { title: string; body: string; url?: string; tag?: string };
@@ -86,9 +85,10 @@ async function runCron() {
         }
         if (P.pomo_on) for (const s of (Array.isArray(b.sessions) ? b.sessions : [])) {
           if (s && s.m === "pomo" && !s.e) {
-            const end = Date.parse(s.s) + POMO_MS, now = Date.now();
+            const L = Number(s.l) || 25, R = Number(s.r) || 5;   // 세션 길이 (집중·휴식 분)
+            const end = Date.parse(s.s) + L * 60 * 1000, now = Date.now();
             if (now >= end && now < end + 10 * 60 * 1000)
-              msgs.push([`pomo:${b.id}:${s.s}`, { title: "🍅 25분 집중 끝!", body: `${b.keyword} · 5분 쉬고 다음 라운드를 시작해요`, url: `./#/?d=${b.day}`, tag: "pomo" }]);
+              msgs.push([`pomo:${b.id}:${s.s}`, { title: `🍅 ${L}분 집중 끝!`, body: `${b.keyword} · ${R}분 쉬고 다음 라운드를 시작해요`, url: `./#/?d=${b.day}`, tag: "pomo" }]);
           }
         }
       }
