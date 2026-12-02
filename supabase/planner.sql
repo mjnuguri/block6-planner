@@ -175,3 +175,8 @@ begin
     alter publication supabase_realtime add table public.planner_routines;
   end if;
 end $$;
+
+-- ---------- 블럭 타이머 ----------
+-- sessions: [{ "s": 시작 시각, "e": 끝 시각(진행 중이면 null), "m": "free" | "pomo" }]
+-- 실제 걸린 시간 = 세션 길이의 합. 진행 중인 세션이 있으면 모든 기기에서 타이머가 같이 보여요.
+alter table public.planner_blocks add column if not exists sessions jsonb not null default '[]'::jsonb;
