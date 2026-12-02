@@ -24,7 +24,7 @@ const PERIODS = [["오전", "☀︎"], ["오후", "◐"], ["저녁", "☾"]];
 const TAGS = { core: "★ 코어", normal: "일반", rest: "휴식" };
 const STS = { todo: "대기", doing: "진행중", done: "완료", moved: "내일로", skip: "못 함" };
 const GOAL_COLORS = ["#E4572E", "#2E86AB", "#3BB273", "#F2A541", "#8E6CEF", "#E84A8A", "#17BEBB", "#7A8B99"];
-const BLOCK_AR = 3.2, NOTE_AR = 0.72, FOCUS_AR = 11;
+const BLOCK_AR = 3.2, NOTE_AR = 0.72, FOCUS_AR = 11, MONTH_AR = 1.3;
 const LS = { get: (k, d) => { try { const v = localStorage.getItem(k); return v ? JSON.parse(v) : d; } catch (e) { return d; } }, set: (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) {} } };
 
 function toast(msg){ const t = $("#toast"); t.textContent = msg; t.classList.add("on"); clearTimeout(toast.t); toast.t = setTimeout(() => t.classList.remove("on"), 2400); }
@@ -62,7 +62,7 @@ setTheme(LS.get("b6:theme", matchMedia("(prefers-color-scheme: dark)").matches ?
 
 // ---------- 데이터 ----------
 function blankBlock(day, slot){ return { id: uuid(), user_id: S.user ? S.user.id : null, day, slot, keyword: "", detail: "", time_hint: "", tag: "normal", status: "todo", goal_id: null, check_note: "", act_note: "", ink: {}, moved_to: null, routine_id: null, sessions: [] }; }
-function blankDay(day){ return { user_id: S.user ? S.user.id : null, day, focus: "", inbox: [], note_text: "", note_ink: {}, ink: {}, review: "", mood: null, planned_at: null, reviewed_at: null, seeded: [] }; }
+function blankDay(day){ return { user_id: S.user ? S.user.id : null, day, focus: "", inbox: [], note_text: "", note_ink: {}, ink: {}, month_ink: {}, review: "", mood: null, planned_at: null, reviewed_at: null, seeded: [] }; }
 const dayBlocks = d => S.blocks[d] || (S.blocks[d] = [null, null, null, null, null, null]);
 const ensureBlock = (d, i) => { const a = dayBlocks(d); return a[i] || (a[i] = blankBlock(d, i)); };
 const ensureDay = d => S.days[d] || (S.days[d] = blankDay(d));
@@ -88,7 +88,7 @@ const DATA_F = {
   planner_goals: ["level", "period", "parent_id", "title", "color", "target", "done", "sort"],
   planner_routines: ["keyword", "detail", "tag", "slot", "dows", "time_hint", "active", "sort"],
 };
-const INK_F = { planner_blocks: ["ink"], planner_days: ["ink", "note_ink"], planner_goals: [], planner_routines: [] };
+const INK_F = { planner_blocks: ["ink"], planner_days: ["ink", "note_ink", "month_ink"], planner_goals: [], planner_routines: [] };
 const BASE = {};
 const kOf = (table, row) => `${table}|${table === "planner_days" ? row.day : row.id}`;
 const clone = o => o === undefined ? undefined : JSON.parse(JSON.stringify(o));
@@ -234,7 +234,7 @@ async function sendOne(k, e){
     updated = data.updated_at;
   }
   for (const x of inks) {
-    const ar = (snap[x.f] && snap[x.f].ar) || (table === "planner_blocks" ? BLOCK_AR : x.f === "note_ink" ? NOTE_AR : FOCUS_AR);
+    const ar = (snap[x.f] && snap[x.f].ar) || (table === "planner_blocks" ? BLOCK_AR : x.f === "note_ink" ? NOTE_AR : x.f === "month_ink" ? MONTH_AR : FOCUS_AR);
     const { data, error } = table === "planner_blocks"
       ? await sb.rpc("planner_block_ink", { p_id: snap.id, p_day: snap.day, p_slot: snap.slot, p_add: x.add, p_del: x.del, p_ar: ar })
       : await sb.rpc("planner_day_ink", { p_day: snap.day, p_field: x.f, p_add: x.add, p_del: x.del, p_ar: ar });
@@ -422,9 +422,9 @@ function topHtml(){
   const L = layout();
   return `<header class="top">
     <a class="brand" href="#/"><span class="mark">${MARK}</span><b>${APP_NAME}</b></a>
-    <nav class="tabs">${[["day", "오늘", "#/"], ["week", "주간", "#/week"], ["goals", "목표", "#/goals"]].map(([k, t, h]) => `<a href="${h}" class="${S.view === k ? "on" : ""}">${t}</a>`).join("")}</nav>
+    <nav class="tabs">${[["day", "오늘", "#/"], ["week", "주간", "#/week"], ["month", "월간", "#/month"], ["goals", "목표", "#/goals"]].map(([k, t, h]) => `<a href="${h}" class="${S.view === k ? "on" : ""}">${t}</a>`).join("")}</nav>
     <span class="grow"></span>
-    ${S.view === "day" && L !== "phone" ? inkbarHtml() : ""}
+    ${(S.view === "day" || S.view === "month") && L !== "phone" ? inkbarHtml() : ""}
     <span id="sync" class="sync" data-s="${S.sync}"></span>
     <button class="ib" data-act="theme" title="종이 / 다크">${document.documentElement.dataset.theme === "dark" ? "☾" : "☀︎"}</button>
     <button class="ib" data-act="settings" title="설정">⚙︎</button>
@@ -501,7 +501,7 @@ function refreshPP(full){
 }
 document.addEventListener("pointerdown", e => { if (S.pp && !e.target.closest("#penpanel, .inkbar")) closePP(); }, true);
 function bottomHtml(){
-  return `<nav class="bottom">${[["day", "오늘", "#/", "▦"], ["week", "주간", "#/week", "▤"], ["goals", "목표", "#/goals", "◎"]].map(([k, t, h, i]) => `<a href="${h}" class="${S.view === k ? "on" : ""}"><span>${i}</span>${t}</a>`).join("")}<button data-act="inkpanel" class="${Ink.mode ? "on" : ""}"><span>✍︎</span>필기</button></nav>
+  return `<nav class="bottom">${[["day", "오늘", "#/", "▦"], ["week", "주간", "#/week", "▤"], ["month", "월간", "#/month", "▣"], ["goals", "목표", "#/goals", "◎"]].map(([k, t, h, i]) => `<a href="${h}" class="${S.view === k ? "on" : ""}"><span>${i}</span>${t}</a>`).join("")}<button data-act="inkpanel" class="${Ink.mode ? "on" : ""}"><span>✍︎</span>필기</button></nav>
   ${S.inkPanel ? `<div class="inkfloat glass">${inkbarHtml()}</div>` : ""}`;
 }
 
@@ -620,6 +620,83 @@ function dayHtml(){
   if (L === "mac") return `<div class="grid3"><aside class="col-side">${calHtml()}</aside>${main}<aside class="col-side">${reportHtml(mon)}</aside></div>`;
   if (L === "pad") return `<div class="grid2">${main}<aside class="col-note">${noteHtml()}${reportHtml(mon)}</aside></div>`;
   return `<div class="grid1">${main}${L === "mid" ? reportHtml(mon) : ""}</div>`;
+}
+
+// ---------- 화면: 월간 펼침 ----------
+// 달력 전체가 필기면이에요 (애플펜슬로 바로 메모). 칸마다 공부(집중) 시간을 색 농도로 보여줘요.
+const fmtH = m => { m = Math.round(m); if (!m) return ""; const h = Math.floor(m / 60), r = m % 60; return h ? (r ? `${h}h${pad(r)}` : `${h}h`) : `${r}m`; };
+const dayFocusMin = d => (S.blocks[d] || []).reduce((t, b) => t + (b ? actualSec(b) : 0), 0) / 60;
+function monthGrid(first){ const d = pd(first), start = addD(first, -((d.getDay() + 6) % 7)); return Array.from({ length: 42 }, (_, i) => addD(start, i)); }
+function monthStats(first){
+  const ym = first.slice(0, 7), n = new Date(+ym.slice(0, 4), +ym.slice(5, 7), 0).getDate();
+  const days = Array.from({ length: n }, (_, i) => addD(first, i));
+  let focus = 0, plan = 0, studied = 0, done = 0, planned = 0, core = 0, coreDone = 0, reviewed = 0; const per = [0, 0, 0], kw = new Map();
+  for (const d of days) {
+    const st = dayStat(d), fm = dayFocusMin(d);
+    done += st.done; planned += st.planned; core += st.core; coreDone += st.coreDone;
+    if (fm >= 1) studied++; focus += fm;
+    if ((S.days[d] || {}).reviewed_at) reviewed++;
+    (S.blocks[d] || []).forEach(b => {
+      if (!b || !b.keyword.trim()) return;
+      const a = actualSec(b) / 60; plan += planMin(b); per[Math.floor(b.slot / 2)] += a;
+      const k = b.keyword.trim(), o = kw.get(k) || { k, min: 0, n: 0, done: 0 }; o.min += a; o.n++; if (b.status === "done") o.done++; kw.set(k, o);
+    });
+  }
+  const weeks = []; for (let m = monday(first); m <= days[days.length - 1]; m = addD(m, 7)) { let t = 0; for (let i = 0; i < 7; i++) { const d = addD(m, i); if (d.slice(0, 7) === ym) t += dayFocusMin(d); } weeks.push({ m, t }); }
+  const top = [...kw.values()].sort((a, b) => b.min - a.min || b.n - a.n).slice(0, 6);
+  return { n, focus, plan, studied, done, planned, core, coreDone, reviewed, per, weeks, top };
+}
+function mcalHtml(first){
+  const ym = first.slice(0, 7), td = today();
+  const mx = Math.max(120, ...monthGrid(first).map(dayFocusMin));
+  return monthGrid(first).map(d => {
+    const out = d.slice(0, 7) !== ym, bl = (S.blocks[d] || []).filter(b => b && b.keyword.trim()), fm = dayFocusMin(d);
+    const c = bl.find(b => b.tag === "core"), heat = fm ? Math.min(1, 0.18 + fm / mx * 0.82) : 0;
+    const dots = bl.slice(0, 6).map(b => `<i class="s-${b.status}${b.tag === "core" ? " core" : ""}"></i>`).join("");
+    return `<button class="mc${out ? " out" : ""}${d === td ? " td" : ""}${pd(d).getDay() === 0 ? " sun" : ""}" data-go="${d}" style="--h:${heat.toFixed(2)}">
+      <span class="mc-d">${pd(d).getDate()}</span>${fm >= 1 ? `<span class="mc-t">${fmtH(fm)}</span>` : ""}
+      ${c ? `<span class="mc-k">★ ${esc(c.keyword)}</span>` : bl[0] ? `<span class="mc-k n">${esc(bl[0].keyword)}</span>` : ""}
+      ${dots ? `<span class="mc-dots">${dots}</span>` : ""}</button>`;
+  }).join("");
+}
+function monthSideHtml(first){
+  const M = monthStats(first), ym = first.slice(0, 7), mk = S.goals.filter(g => g.level === "month" && g.period === ym);
+  const pmax = Math.max(1, ...M.per), wmax = Math.max(1, ...M.weeks.map(w => w.t)), tmax = Math.max(1, ...M.top.map(t => t.min));
+  return `<section class="card msum"><h3>${+ym.slice(5)}월 공부 요약</h3>
+    <div class="kpis"><div><b>${fmtH(M.focus) || "0m"}</b><small>총 집중 시간</small></div><div><b>${M.studied}일</b><small>공부한 날 / ${M.n}일</small></div><div><b>${M.studied ? fmtH(M.focus / M.studied) : "—"}</b><small>공부한 날 평균</small></div></div>
+    <div class="kpis"><div><b>${pctTxt(M.done, M.planned)}</b><small>블럭 완료 ${M.done}/${M.planned}</small></div><div><b>${pctTxt(M.coreDone, M.core)}</b><small>★ 코어 사수</small></div><div><b>${M.reviewed}일</b><small>저녁 회고</small></div></div>
+    ${M.plan ? `<p class="note">계획 ${fmtH(M.plan)} 중 실제 ${fmtH(M.focus)} (${pctTxt(M.focus, M.plan)})</p>` : ""}
+  </section>
+  <section class="card"><h3>무엇을 가장 오래 공부했나</h3>
+    ${M.top.length ? M.top.map(t => `<div class="mk-r"><span class="mk-n">${esc(t.k)}</span><span class="mk-b"><i style="width:${t.min / tmax * 100}%"></i></span><small class="num">${fmtH(t.min) || "0m"} · ${t.done}/${t.n}</small></div>`).join("") : `<p class="note">블럭 타이머로 공부 시간을 재면 여기에 모여요.</p>`}
+  </section>
+  <section class="card"><h3>언제 공부가 잘 되나</h3>
+    ${PERIODS.map(([p, ic], k) => `<div class="mk-r"><span class="mk-n">${ic} ${p}</span><span class="mk-b"><i style="width:${M.per[k] / pmax * 100}%"></i></span><small class="num">${fmtH(M.per[k]) || "—"}</small></div>`).join("")}
+    <h4>주별 집중 시간</h4>
+    <div class="mw">${M.weeks.map(w => `<a href="#/week?d=${w.m}" class="mw-c"><span class="bar"><em style="height:${w.t / wmax * 100}%"></em></span><small>${pd(w.m).getMonth() + 1}/${pd(w.m).getDate()}</small><b class="num">${fmtH(w.t) || "·"}</b></a>`).join("")}</div>
+  </section>
+  <section class="card"><h3>${+ym.slice(5)}월 핵심 키워드</h3>${mk.length ? mk.map(g => `<p class="kwl" style="--g:${goalColor(g)}">◆ ${esc(g.title)}</p>`).join("") : `<p class="note">아직 없어요. <a href="#/goals">목표 탭</a>에서 정해 보세요.</p>`}</section>`;
+}
+function monthHtml(){
+  const first = S.day.slice(0, 8) + "01", y = +first.slice(0, 4), m = +first.slice(5, 7);
+  const prev = ds(new Date(y, m - 2, 1)), next = ds(new Date(y, m, 1));
+  return `<div class="mo">
+    <div class="wk-h"><button class="ib" data-gomonth="${prev}">‹</button><h2>${y}년 ${m}월</h2><button class="ib" data-gomonth="${next}">›</button>${first.slice(0, 7) !== today().slice(0, 7) ? `<button class="chip" data-gomonth="${today().slice(0, 8)}01">이번 달</button>` : ""}</div>
+    <div class="mo-cols">
+      <div class="card mo-cal">
+        <div class="mo-wd">${"월화수목금토일".split("").map(w => `<small>${w}</small>`).join("")}</div>
+        <div class="sheet mo-sheet" data-ink="month" data-first="${first}" style="--ar:${MONTH_AR}"><div class="mcal" id="mcal">${mcalHtml(first)}</div></div>
+        <p class="note mo-tip">펜슬로 달력 위에 바로 메모해요 · 손가락으로 날짜를 누르면 그날로 가요 · 칸 색이 진할수록 오래 공부한 날</p>
+      </div>
+      <aside id="mside">${monthSideHtml(first)}</aside>
+    </div></div>`;
+}
+function refreshMonth(){
+  const sh = $('.sheet[data-ink="month"]'); if (!sh) return paint();
+  const first = sh.dataset.first;
+  const cal = $("#mcal"); if (cal) cal.innerHTML = mcalHtml(first);
+  const side = $("#mside"); if (side) side.innerHTML = monthSideHtml(first);
+  if (sh._ink && !sh._ink.busy()) sh._ink.setDoc((S.days[first] || {}).month_ink);
 }
 
 // ---------- 화면: 주간 ----------
@@ -927,7 +1004,7 @@ function paint(){
   if (!S.ready) { app.innerHTML = `<div class="boot"><span class="mark big">${MARK}</span></div>`; return; }
   if (!S.user && !S.local) { app.innerHTML = loginHtml(); return; }
   const L = layout();
-  const body = S.view === "week" ? weekHtml() : S.view === "goals" ? goalsHtml() : dayHtml();
+  const body = S.view === "week" ? weekHtml() : S.view === "month" ? monthHtml() : S.view === "goals" ? goalsHtml() : dayHtml();
   app.innerHTML = `${topHtml()}<main class="wrap v-${S.view}">${body}</main>${L === "phone" ? bottomHtml() : ""}`;
   $("#inbox") && ($("#inbox").innerHTML = inboxHtml());
   mountInk();
@@ -939,9 +1016,12 @@ function paintSoft(){
   const a = document.activeElement;
   if (a && a.matches && a.matches("input,textarea,select") && $("#app").contains(a)) {
     if (S.view === "day") { refreshSide(); }
+    if (S.view === "month") refreshMonth();
     return;
   }
-  if (S.view === "day") { refreshSide(); paintBlocks(); patchDay(); } else paint();
+  if (S.view === "day") { refreshSide(); paintBlocks(); patchDay(); }
+  else if (S.view === "month") refreshMonth();
+  else paint();
 }
 function refreshSide(){
   const mon = monday(S.day);
@@ -976,6 +1056,11 @@ function mountInk(root = document){
       const i = Number(el.dataset.i), b = (S.blocks[day] || [])[i];
       attach(el, { key: b ? "b:" + b.id : `b:${day}:${i}`, doc: b && b.ink, ar: BLOCK_AR, onChange: doc => { const row = ensureBlock(day, i); row.ink = doc; queue("planner_blocks", row); } });
     } else {
+      if (kind === "month") {
+        const first = el.dataset.first, d = S.days[first] || {};
+        attach(el, { key: `month:${first}`, doc: d.month_ink, ar: MONTH_AR, onChange: doc => { const row = ensureDay(first); row.month_ink = doc; queue("planner_days", row); } });
+        return;
+      }
       const d = S.days[day] || {}, f = kind === "day" ? "ink" : "note_ink";
       attach(el, { key: `${kind}:${day}`, doc: d[f], ar: kind === "day" ? FOCUS_AR : NOTE_AR, multi: kind === "note", onPages: kind === "note" ? notePages : null, onChange: doc => { const row = ensureDay(day); row[f] = doc; queue("planner_days", row); } });
     }
@@ -1371,6 +1456,7 @@ document.addEventListener("click", e => {
   const t = e.target.closest("button, a"); if (!t) return;
   const A = t.dataset;
   if (A.go) { e.preventDefault(); go(A.go); return; }
+  if (A.gomonth) { location.hash = `#/month?d=${A.gomonth}`; return; }
   if (A.goweek) { location.hash = `#/week?d=${A.goweek}`; return; }
   if (A.ink) {
     const k = A.ink;
@@ -1467,7 +1553,7 @@ app.addEventListener("dragend", () => { dragFrom = null; $$(".blk.dragging,.blk.
 function go(d){ location.hash = S.view === "week" ? `#/week?d=${d}` : `#/?d=${d}`; }
 async function route(){
   const h = location.hash.slice(1) || "/", [path, qs] = h.split("?"), q = new URLSearchParams(qs || "");
-  S.view = path.startsWith("/week") ? "week" : path.startsWith("/goals") ? "goals" : "day";
+  S.view = path.startsWith("/week") ? "week" : path.startsWith("/month") ? "month" : path.startsWith("/goals") ? "goals" : "day";
   if (q.get("d") && /^\d{4}-\d{2}-\d{2}$/.test(q.get("d"))) S.day = q.get("d");
   else if (S.view === "day" && path === "/") S.day = today();
   S.autoDay = S.view === "day" && !q.get("d");
@@ -1477,6 +1563,7 @@ async function route(){
     try { await loadAround(S.day); } catch (e) { toast("불러오지 못했어요: " + e.message); }
     seedVisible();
     if (S.view === "week") await loadReview(monday(S.day)).catch(() => {});
+    if (S.view === "month") { const f = S.day.slice(0, 8) + "01"; await Promise.all([loadMonth(S.day.slice(0, 7)), loadMonth(addD(f, -7).slice(0, 7)), loadMonth(addD(f, 41).slice(0, 7))]).catch(() => {}); }
   }
   paint();
   if (S.view === "day") scrollTo(0, 0);

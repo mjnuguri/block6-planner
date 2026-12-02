@@ -242,3 +242,24 @@ begin
   create policy "own rows" on public.planner_week_reviews for all to authenticated using (auth.uid() = user_id) with check (auth.uid() = user_id);
   grant select, insert, update, delete on public.planner_week_reviews to authenticated;
 end $$;
+
+-- ---------- 월간 펼침 ----------
+-- 월간 달력 위 필기는 그달 1일의 planner_days.month_ink 에 저장해요
+alter table public.planner_days add column if not exists month_ink jsonb not null default '{}'::jsonb;
+create or replace function public.planner_day_ink(p_day date, p_field text, p_add jsonb, p_del text[], p_ar numeric)
+returns timestamptz language plpgsql security invoker set search_path = public as $$
+declare t timestamptz;
+begin
+  insert into public.planner_days (user_id, day) values (auth.uid(), p_day) on conflict (user_id, day) do nothing;
+  if p_field = 'note_ink' then
+    update public.planner_days set note_ink = public.planner_ink_merge(note_ink, p_add, p_del, p_ar)
+     where user_id = auth.uid() and day = p_day returning updated_at into t;
+  elsif p_field = 'month_ink' then
+    update public.planner_days set month_ink = public.planner_ink_merge(month_ink, p_add, p_del, p_ar)
+     where user_id = auth.uid() and day = p_day returning updated_at into t;
+  else
+    update public.planner_days set ink = public.planner_ink_merge(ink, p_add, p_del, p_ar)
+     where user_id = auth.uid() and day = p_day returning updated_at into t;
+  end if;
+  return t;
+end $$;
