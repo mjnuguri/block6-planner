@@ -38,6 +38,8 @@ const S = {
   goals: [],
   routines: [],
   subjects: [],        // 과목 · 시험
+  books: [],           // PDF 교재
+  pages: {},           // 교재 페이지 필기 id → row
   recalls: [],         // 간격 반복 복습
   wrongs: [],          // 오답노트
   quiz: null,          // 지금 푸는 퀴즈
@@ -82,6 +84,8 @@ function ingest(table, row){
   else if (table === "planner_routines") { const i = S.routines.findIndex(g => g.id === row.id); if (i >= 0) S.routines[i] = row; else S.routines.push(row); }
   else if (table === "planner_wrongs") { const i = S.wrongs.findIndex(g => g.id === row.id); if (i >= 0) S.wrongs[i] = row; else S.wrongs.push(row); }
   else if (table === "planner_recalls") { const i = S.recalls.findIndex(g => g.id === row.id); if (i >= 0) S.recalls[i] = row; else S.recalls.push(row); }
+  else if (table === "planner_books") { const i = S.books.findIndex(g => g.id === row.id); if (i >= 0) S.books[i] = row; else S.books.push(row); }
+  else if (table === "planner_book_pages") S.pages[row.id] = row;
   else if (table === "planner_subjects") { const i = S.subjects.findIndex(g => g.id === row.id); if (i >= 0) S.subjects[i] = row; else S.subjects.push(row); }
 }
 
@@ -96,9 +100,11 @@ const DATA_F = {
   planner_routines: ["keyword", "detail", "tag", "slot", "dows", "time_hint", "active", "sort"],
   planner_wrongs: ["subject_id", "block_id", "source", "kind", "q", "choices", "answer", "explain", "concept", "my_answer", "wrong_count", "streak", "status", "due", "last_at"],
   planner_recalls: ["subject_id", "block_id", "title", "note", "src_day", "stage", "due", "done", "history"],
+  planner_books: ["subject_id", "title", "path", "pages", "size", "last_page", "page_ar", "sort"],
+  planner_book_pages: ["book_id", "page"],
   planner_subjects: ["session_min", "rest_min", "name", "color", "weekly_goal_min", "exam_name", "exam_date", "total_units", "unit_label", "done_units", "review_days", "active", "sort"],
 };
-const INK_F = { planner_blocks: ["ink"], planner_days: ["ink", "note_ink", "month_ink"], planner_goals: [], planner_routines: [], planner_subjects: [], planner_recalls: [], planner_wrongs: [] };
+const INK_F = { planner_blocks: ["ink"], planner_days: ["ink", "note_ink", "month_ink"], planner_goals: [], planner_routines: [], planner_subjects: [], planner_recalls: [], planner_wrongs: [], planner_books: [], planner_book_pages: ["ink"] };
 const BASE = {};
 const kOf = (table, row) => `${table}|${table === "planner_days" ? row.day : row.id}`;
 const clone = o => o === undefined ? undefined : JSON.parse(JSON.stringify(o));
@@ -134,6 +140,8 @@ function localOf(table, k, fallback){
   if (table === "planner_subjects") return S.subjects.find(g => g.id === id) || fallback;
   if (table === "planner_recalls") return S.recalls.find(g => g.id === id) || fallback;
   if (table === "planner_wrongs") return S.wrongs.find(g => g.id === id) || fallback;
+  if (table === "planner_books") return S.books.find(g => g.id === id) || fallback;
+  if (table === "planner_book_pages") return S.pages[id] || fallback;
   for (const a of Object.values(S.blocks)) for (const b of a) if (b && b.id === id) return b;
   return fallback;
 }
@@ -153,7 +161,7 @@ function ingestServer(table, r){
 
 // 이 기기에서만 쓰는 모드 (로그인 없이)
 const LOCAL = {
-  db: () => { const d = LS.get("b6:local", { blocks: {}, days: {}, goals: {} }); d.routines = d.routines || {}; d.subjects = d.subjects || {}; d.recalls = d.recalls || {}; d.wrongs = d.wrongs || {}; return d; },
+  db: () => { const d = LS.get("b6:local", { blocks: {}, days: {}, goals: {} }); d.routines = d.routines || {}; d.subjects = d.subjects || {}; d.recalls = d.recalls || {}; d.wrongs = d.wrongs || {}; d.books = d.books || {}; d.book_pages = d.book_pages || {}; return d; },
   save(table, row){ const db = this.db(); const k = table.replace("planner_", ""); db[k][table === "planner_days" ? row.day : row.id] = row; LS.set("b6:local", db); },
   del(table, id){ const db = this.db(); delete db[table.replace("planner_", "")][id]; LS.set("b6:local", db); },
 };
@@ -214,7 +222,7 @@ async function flush(){
   flushing = true;
   let failed = false;
   // 목표 → 하루 → 블럭 순서 (블럭이 목표를 가리키니까)
-  const order = { planner_goals: 0, planner_routines: 0, planner_subjects: 0, planner_recalls: 1, planner_wrongs: 1, planner_days: 1, planner_blocks: 2 };
+  const order = { planner_goals: 0, planner_routines: 0, planner_subjects: 0, planner_recalls: 1, planner_wrongs: 1, planner_books: 0, planner_book_pages: 2, planner_days: 1, planner_blocks: 2 };
   keys.sort((a, b) => order[OB[a].table] - order[OB[b].table]);
   for (const k of keys) {
     const e = OB[k]; if (!e) continue;
@@ -248,7 +256,9 @@ async function sendOne(k, e){
   }
   for (const x of inks) {
     const ar = (snap[x.f] && snap[x.f].ar) || (table === "planner_blocks" ? BLOCK_AR : x.f === "note_ink" ? NOTE_AR : x.f === "month_ink" ? MONTH_AR : FOCUS_AR);
-    const { data, error } = table === "planner_blocks"
+    const { data, error } = table === "planner_book_pages"
+      ? await sb.rpc("planner_page_ink", { p_id: snap.id, p_book: snap.book_id, p_page: snap.page, p_add: x.add, p_del: x.del, p_ar: (snap.ink && snap.ink.ar) || 0.707 })
+      : table === "planner_blocks"
       ? await sb.rpc("planner_block_ink", { p_id: snap.id, p_day: snap.day, p_slot: snap.slot, p_add: x.add, p_del: x.del, p_ar: ar })
       : await sb.rpc("planner_day_ink", { p_day: snap.day, p_field: x.f, p_add: x.add, p_del: x.del, p_ar: ar });
     if (error) throw error;
@@ -295,17 +305,19 @@ let channel = null;
 function subscribe(){
   if (S.local || !sb || channel) return;
   channel = sb.channel("planner-" + S.user.id);
-  ["planner_blocks", "planner_days", "planner_goals", "planner_routines", "planner_subjects", "planner_recalls", "planner_wrongs"].forEach(table => channel.on("postgres_changes", { event: "*", schema: "public", table, filter: `user_id=eq.${S.user.id}` }, p => onRemote(table, p)));
+  ["planner_blocks", "planner_days", "planner_goals", "planner_routines", "planner_subjects", "planner_recalls", "planner_wrongs", "planner_books", "planner_book_pages"].forEach(table => channel.on("postgres_changes", { event: "*", schema: "public", table, filter: `user_id=eq.${S.user.id}` }, p => onRemote(table, p)));
   channel.subscribe(st => { if (st === "SUBSCRIBED" && S.ready) refreshAll(); });   // 다시 연결되면 놓친 것 채우기
 }
 function onRemote(table, p){
-  if (p.eventType === "DELETE") { if (table === "planner_goals" && p.old && p.old.id) { S.goals = S.goals.filter(g => g.id !== p.old.id); paintSoft(); } if (table === "planner_routines" && p.old && p.old.id) { S.routines = S.routines.filter(g => g.id !== p.old.id); if (S.modal === "routines") openModal(routinesHtml()); } if (table === "planner_subjects" && p.old && p.old.id) { S.subjects = S.subjects.filter(g => g.id !== p.old.id); paintSoft(); } if (table === "planner_recalls" && p.old && p.old.id) { S.recalls = S.recalls.filter(g => g.id !== p.old.id); paintRecall(); } if (table === "planner_wrongs" && p.old && p.old.id) { S.wrongs = S.wrongs.filter(g => g.id !== p.old.id); paintRecall(); } return; }
+  if (p.eventType === "DELETE") { if (table === "planner_goals" && p.old && p.old.id) { S.goals = S.goals.filter(g => g.id !== p.old.id); paintSoft(); } if (table === "planner_routines" && p.old && p.old.id) { S.routines = S.routines.filter(g => g.id !== p.old.id); if (S.modal === "routines") openModal(routinesHtml()); } if (table === "planner_subjects" && p.old && p.old.id) { S.subjects = S.subjects.filter(g => g.id !== p.old.id); paintSoft(); } if (table === "planner_recalls" && p.old && p.old.id) { S.recalls = S.recalls.filter(g => g.id !== p.old.id); paintRecall(); } if (table === "planner_wrongs" && p.old && p.old.id) { S.wrongs = S.wrongs.filter(g => g.id !== p.old.id); paintRecall(); } if (table === "planner_books" && p.old && p.old.id) { S.books = S.books.filter(g => g.id !== p.old.id); if (S.view === "books" && !S.bookId) paint(); } return; }
   const r = p.new; if (!r) return;
   if (!ingestServer(table, r)) return;
   if (table === "planner_blocks" && S.view === "day" && r.day === S.day) { paintBlocks(); return; }
   if (table === "planner_days" && S.view === "day" && r.day === S.day) { patchDay(); if (S.modal === "wiz") repaintWiz(); return; }
   if (table === "planner_routines") { if (S.modal === "routines" && !$(".mbox").contains(document.activeElement)) openModal(routinesHtml()); return; }
   if (table === "planner_recalls") { paintRecall(); return; }
+  if (table === "planner_book_pages") { const el = document.querySelector(`.pg[data-pid="${r.id}"] .pg-sheet`); if (el && el._ink && !el._ink.busy()) el._ink.setDoc(S.pages[r.id].ink); return; }
+  if (table === "planner_books") { if (S.view === "books" && !S.bookId) paint(); return; }
   if (table === "planner_wrongs") { paintRecall(); if (S.modal === "quiz" && S.quiz && S.quiz.st === "notes") openQuiz(); return; }
   if (table === "planner_subjects") { if (S.modal === "subjects") { if (!$(".mbox").contains(document.activeElement)) openModal(subjectsHtml()); paintDday(); return; } paintSoft(); return; }
   paintSoft();
@@ -313,7 +325,7 @@ function onRemote(table, p){
 async function refreshAll(){
   if (S.local || !S.user) return;
   const months = [...S.months]; S.months.clear();
-  try { await Promise.all([loadGoals(), loadRoutines(), loadSubjects(), loadRecalls(), loadWrongs(), ...months.map(loadMonth), loadAround(S.day)]); seedVisible(); paintSoft(); } catch (e) {}
+  try { await Promise.all([loadGoals(), loadRoutines(), loadSubjects(), loadRecalls(), loadWrongs(), loadBooks(), ...months.map(loadMonth), loadAround(S.day)]); seedVisible(); paintSoft(); } catch (e) {}
 }
 
 // ---------- AI 코치 ----------
@@ -438,9 +450,9 @@ function topHtml(){
   const L = layout();
   return `<header class="top">
     <a class="brand" href="#/"><span class="mark">${MARK}</span><b>${APP_NAME}</b></a>
-    <nav class="tabs">${[["day", "오늘", "#/"], ["week", "주간", "#/week"], ["month", "월간", "#/month"], ["goals", "목표", "#/goals"]].map(([k, t, h]) => `<a href="${h}" class="${S.view === k ? "on" : ""}">${t}</a>`).join("")}</nav>
+    <nav class="tabs">${[["day", "오늘", "#/"], ["week", "주간", "#/week"], ["month", "월간", "#/month"], ["books", "교재", "#/books"], ["goals", "목표", "#/goals"]].map(([k, t, h]) => `<a href="${h}" class="${S.view === k ? "on" : ""}">${t}</a>`).join("")}</nav>
     <span class="grow"></span>
-    ${(S.view === "day" || S.view === "month") && L !== "phone" ? inkbarHtml() : ""}
+    ${(S.view === "day" || S.view === "month" || (S.view === "books" && S.bookId)) && L !== "phone" ? inkbarHtml() : ""}
     <span id="sync" class="sync" data-s="${S.sync}"></span>
     <button class="ib" data-act="theme" title="종이 / 다크">${document.documentElement.dataset.theme === "dark" ? "☾" : "☀︎"}</button>
     <button class="ib" data-act="settings" title="설정">⚙︎</button>
@@ -517,7 +529,7 @@ function refreshPP(full){
 }
 document.addEventListener("pointerdown", e => { if (S.pp && !e.target.closest("#penpanel, .inkbar")) closePP(); }, true);
 function bottomHtml(){
-  return `<nav class="bottom">${[["day", "오늘", "#/", "▦"], ["week", "주간", "#/week", "▤"], ["month", "월간", "#/month", "▣"], ["goals", "목표", "#/goals", "◎"]].map(([k, t, h, i]) => `<a href="${h}" class="${S.view === k ? "on" : ""}"><span>${i}</span>${t}</a>`).join("")}<button data-act="inkpanel" class="${Ink.mode ? "on" : ""}"><span>✍︎</span>필기</button></nav>
+  return `<nav class="bottom">${[["day", "오늘", "#/", "▦"], ["week", "주간", "#/week", "▤"], ["month", "월간", "#/month", "▣"], ["books", "교재", "#/books", "📖"], ["goals", "목표", "#/goals", "◎"]].map(([k, t, h, i]) => `<a href="${h}" class="${S.view === k ? "on" : ""}"><span>${i}</span>${t}</a>`).join("")}<button data-act="inkpanel" class="${Ink.mode ? "on" : ""}"><span>✍︎</span>필기</button></nav>
   ${S.inkPanel ? `<div class="inkfloat glass">${inkbarHtml()}</div>` : ""}`;
 }
 
@@ -1031,10 +1043,11 @@ function paint(){
   if (!S.ready) { app.innerHTML = `<div class="boot"><span class="mark big">${MARK}</span></div>`; return; }
   if (!S.user && !S.local) { app.innerHTML = loginHtml(); return; }
   const L = layout();
-  const body = S.view === "week" ? weekHtml() : S.view === "month" ? monthHtml() : S.view === "goals" ? goalsHtml() : dayHtml();
+  const body = S.view === "week" ? weekHtml() : S.view === "month" ? monthHtml() : S.view === "goals" ? goalsHtml() : S.view === "books" ? booksHtml() : dayHtml();
   app.innerHTML = `${topHtml()}<main class="wrap v-${S.view}">${body}</main>${L === "phone" ? bottomHtml() : ""}`;
   $("#inbox") && ($("#inbox").innerHTML = inboxHtml());
   mountInk();
+  if (S.view === "books" && S.bookId) mountReader();
   setSync(S.sync);
   refreshHud(); paintFocus();
 }
@@ -1048,6 +1061,7 @@ function paintSoft(){
   }
   if (S.view === "day") { refreshSide(); paintBlocks(); patchDay(); }
   else if (S.view === "month") refreshMonth();
+  else if (S.view === "books") { if (!S.bookId) paint(); }
   else paint();
 }
 function refreshSide(){
@@ -1871,7 +1885,8 @@ async function makeQuiz(src, count){
     images = await inkImages(b.ink, BLOCK_AR);
   } else if (src.kind === "note") {
     const d = S.days[S.day] || {}; topic = "오늘의 노트"; text = (d.note_text || "").trim(); images = await inkImages(d.note_ink, NOTE_AR);
-  } else { text = src.text; topic = src.text.split("\n")[0].slice(0, 40); subject_id = src.sj || null; }
+  } else if (src.kind === "pdf") { text = src.text || ""; images = src.images || []; topic = src.topic; subject_id = src.sj || null; }
+  else { text = src.text; topic = src.text.split("\n")[0].slice(0, 40); subject_id = src.sj || null; }
   if (!text.trim() && !images.length) { toast("퀴즈로 만들 내용이 없어요. 메모를 적거나 필기를 해 주세요"); return; }
   const sj = subject_id && S.subjects.find(x => x.id === subject_id);
   S.quiz = { st: "busy", src: { ...src, topic, subject_id, block_id }, count };
@@ -2043,6 +2058,225 @@ function focLenHtml(L, card){
   return `<h4>세션 길이별 집중도</h4>${rows}${best ? `<p class="note">👉 <b>${best.t}</b> 세션에서 집중이 가장 좋아요${best.t === "30분 이하" ? " — 25·5 뽀모도로가 잘 맞아요" : best.t === "31~60분" ? " — 50·10을 써 보세요" : " — 90·20 긴 몰입이 맞아요"}</p>` : `<p class="note">여러 길이로 세션을 평가해 보면 나한테 맞는 길이를 찾아 드려요.</p>`}`;
 }
 
+// ---------- PDF 교재 ----------
+// 교재 PDF를 올려 두고 페이지 위에 바로 필기해요. 파일은 Storage(비공개)에, 이 기기에는 캐시로 남겨 다음부턴 바로 열려요.
+const PDF_MAX = 50 * 1024 * 1024, PDF_CACHE = "inkday-pdf";
+let pdfjsP = null;
+function pdfjs(){
+  return pdfjsP || (pdfjsP = import("./vendor/pdfjs/pdf.min.mjs").then(m => { m.GlobalWorkerOptions.workerSrc = new URL("./vendor/pdfjs/pdf.worker.min.mjs", location.href).href; return m; }));
+}
+const pdfOpts = data => ({ data, cMapUrl: new URL("./vendor/pdfjs/cmaps/", location.href).href, cMapPacked: true, standardFontDataUrl: new URL("./vendor/pdfjs/standard_fonts/", location.href).href });
+const cacheKey = path => new URL(`./__pdf/${path}`, location.href).href;
+async function cachePut(path, blob){ try { const c = await caches.open(PDF_CACHE); await c.put(cacheKey(path), new Response(blob, { headers: { "Content-Type": "application/pdf" } })); } catch (e) {} }
+async function cacheGet(path){ try { const c = await caches.open(PDF_CACHE); const r = await c.match(cacheKey(path)); return r ? await r.arrayBuffer() : null; } catch (e) { return null; } }
+async function cacheDel(path){ try { const c = await caches.open(PDF_CACHE); await c.delete(cacheKey(path)); } catch (e) {} }
+const pageId = (book, n) => `${book.slice(0, 24)}${n.toString(16).padStart(12, "0")}`;
+async function loadBooks(){
+  if (S.local) { const db = LOCAL.db(); S.books = Object.values(db.books || {}); Object.values(db.book_pages || {}).forEach(p => S.pages[p.id] = p); return; }
+  const { data, error } = await sb.from("planner_books").select("*").order("sort").order("created_at");
+  if (error) return;
+  const ids = new Set(data.map(r => r.id));
+  S.books = S.books.filter(r => ids.has(r.id) || OB[kOf("planner_books", r)]);
+  data.forEach(r => ingestServer("planner_books", r));
+  if (data.length) { const pg = await sb.from("planner_book_pages").select("*"); if (!pg.error) pg.data.forEach(r => ingestServer("planner_book_pages", r)); }
+}
+async function loadBookPages(id){
+  if (S.local) { Object.values(LOCAL.db().book_pages || {}).filter(p => p.book_id === id).forEach(p => S.pages[p.id] = p); return; }
+  const { data, error } = await sb.from("planner_book_pages").select("*").eq("book_id", id);
+  if (!error) data.forEach(r => ingestServer("planner_book_pages", r));
+}
+function ensurePage(book, n){ const id = pageId(book, n); return S.pages[id] || (S.pages[id] = { id, user_id: S.user ? S.user.id : null, book_id: book, page: n, ink: {} }); }
+async function addBookFile(file){
+  if (!file) return;
+  if (file.type !== "application/pdf" && !/\.pdf$/i.test(file.name)) { toast("PDF 파일만 올릴 수 있어요"); return; }
+  if (file.size > PDF_MAX) { toast(`50MB까지 올릴 수 있어요 (이 파일 ${(file.size / 1048576).toFixed(0)}MB) — 단원별로 나눠 올려 주세요`); return; }
+  S.upBusy = file.name; paint();
+  try {
+    const lib = await pdfjs(), buf = await file.arrayBuffer();
+    const doc = await lib.getDocument(pdfOpts(new Uint8Array(buf.slice(0)))).promise;
+    const p1 = await doc.getPage(1), vp = p1.getViewport({ scale: 1 });
+    const id = uuid(), uid = S.user ? S.user.id : "local", path = `${uid}/${id}.pdf`;
+    const book = { id, user_id: S.user ? S.user.id : null, subject_id: null, title: file.name.replace(/\.pdf$/i, "").slice(0, 80), path, pages: doc.numPages, size: file.size, last_page: 1, page_ar: +(vp.width / vp.height).toFixed(4), sort: S.books.length, created_at: new Date().toISOString() };
+    doc.destroy();
+    if (!S.local) {
+      const { error } = await sb.storage.from("planner-pdf").upload(path, file, { contentType: "application/pdf", upsert: true });
+      if (error) throw error;
+    }
+    await cachePut(path, file);
+    S.books.push(book); queue("planner_books", book);
+    toast(`'${book.title}' (${book.pages}쪽)을 교재함에 넣었어요`);
+  } catch (e) { toast("PDF를 올리지 못했어요: " + (e.message || e)); }
+  S.upBusy = null; if (S.view === "books" && !S.bookId) paint();
+}
+async function delBook(id){
+  const b = S.books.find(x => x.id === id); if (!b) return;
+  if (!confirm(`'${b.title}'을 지울까요? 페이지 필기도 함께 지워져요.`)) return;
+  S.books = S.books.filter(x => x.id !== id);
+  Object.keys(S.pages).forEach(k => { if (S.pages[k].book_id === id) delete S.pages[k]; });
+  await cacheDel(b.path);
+  if (S.local) { const db = LOCAL.db(); delete db.books[id]; Object.keys(db.book_pages).forEach(k => { if (db.book_pages[k].book_id === id) delete db.book_pages[k]; }); LS.set("b6:local", db); paint(); return; }
+  delete OB[`planner_books|${id}`]; delete BASE[`planner_books|${id}`];
+  Object.keys(OB).forEach(k => { if (OB[k].table === "planner_book_pages" && OB[k].row.book_id === id) delete OB[k]; }); saveOB();
+  await sb.storage.from("planner-pdf").remove([b.path]);
+  const { error } = await sb.from("planner_books").delete().eq("id", id);
+  if (error) toast("삭제하지 못했어요: " + error.message);
+  paint();
+}
+async function bookData(b){
+  let buf = await cacheGet(b.path);
+  if (buf) return buf;
+  if (S.local) throw new Error("이 기기에 파일이 없어요");
+  const { data, error } = await sb.storage.from("planner-pdf").download(b.path);
+  if (error) throw error;
+  await cachePut(b.path, data);
+  return await data.arrayBuffer();
+}
+function booksHtml(){
+  if (S.bookId) {
+    const b = S.books.find(x => x.id === S.bookId);
+    if (!b) return `<div class="card center"><p class="note">교재를 찾지 못했어요.</p><a class="btn" href="#/books">교재함으로</a></div>`;
+    const sj = subjOf({ subject_id: b.subject_id });
+    return `<div class="rd" id="reader">
+      <div class="rd-bar">
+        <a class="ib" href="#/books" aria-label="교재함">‹</a>
+        <div class="rd-t"><b>${esc(b.title)}</b>${sj ? `<small style="color:${esc(sj.color)}">● ${esc(sj.name)}</small>` : ""}</div>
+        <span class="rd-pg"><input id="rd-page" type="number" inputmode="numeric" min="1" max="${b.pages}" value="${S.reader && S.reader.cur || b.last_page || 1}"><small>/ ${b.pages}</small></span>
+        <button class="ib" data-act="rd-zoom" data-z="-1" title="작게">－</button><button class="ib" data-act="rd-zoom" data-z="1" title="크게">＋</button>
+        <button class="chip" data-act="pdf-recall" title="이 쪽을 간격 복습에 넣기">🔁 복습</button>
+        <button class="btn ai" data-act="pdf-quiz" title="지금 보는 쪽으로 AI 퀴즈">✦ 퀴즈</button>
+      </div>
+      ${layout() === "phone" ? `<div class="rd-ink">${inkbarHtml()}</div>` : ""}
+      <div class="rd-pages" id="rd-pages" style="--zw:${S.bookZoom || 1}"><p class="note center rd-load"><span class="spin"></span> 교재를 여는 중…</p></div>
+    </div>`;
+  }
+  const list = [...S.books].sort((a, b) => (b.updated_at || b.created_at || "") < (a.updated_at || a.created_at || "") ? -1 : 1);
+  return `<div class="bk">
+    <div class="wk-h"><h2>📖 교재함</h2><span class="grow"></span><label class="btn primary bk-up">${S.upBusy ? `<span class="spin"></span> 올리는 중…` : "＋ PDF 교재 추가"}<input type="file" id="bk-file" accept="application/pdf,.pdf" hidden${S.upBusy ? " disabled" : ""}></label></div>
+    <p class="note">교재·강의자료 PDF를 올리면 페이지 위에 애플펜슬로 바로 필기해요. 필기는 모든 기기에 맞춰지고, 보고 있는 쪽으로 <b>AI 퀴즈</b>를 만들거나 <b>간격 복습</b>에 넣을 수 있어요. (파일 하나 50MB까지)</p>
+    <div class="bk-list">${list.length ? list.map(b => { const sj = subjOf({ subject_id: b.subject_id }), pct = b.pages ? Math.min(100, Math.round((b.last_page || 1) / b.pages * 100)) : 0, inked = Object.values(S.pages).filter(p => p.book_id === b.id && strokesOf(p.ink).length).length; return `<div class="bk-c" style="--g:${sj ? esc(sj.color) : "var(--line2)"}">
+      <a class="bk-cover" href="#/books?id=${b.id}"><span>📄</span><b>${esc(b.title)}</b><small>${b.pages}쪽 · ${(b.size / 1048576).toFixed(1)}MB</small></a>
+      <div class="bk-m">
+        <div class="bk-bar"><i style="width:${pct}%"></i></div>
+        <small>p.${b.last_page || 1} / ${b.pages} 까지 봤어요${inked ? ` · 필기한 쪽 ${inked}` : ""}</small>
+        <div class="row">${S.subjects.length ? `<select data-bksj="${b.id}"><option value="">과목 없음</option>${S.subjects.map(x => `<option value="${x.id}"${b.subject_id === x.id ? " selected" : ""}>● ${esc(x.name)}</option>`).join("")}</select>` : "<span></span>"}
+          <span><button class="chip" data-bkren="${b.id}">이름</button> <button class="x" data-bkdel="${b.id}" aria-label="삭제">×</button></span></div>
+        <a class="btn" href="#/books?id=${b.id}&p=${b.last_page || 1}">이어 보기 ›</a>
+      </div></div>`; }).join("") : `<div class="bk-empty"><span>📚</span><p>아직 교재가 없어요.<br>위의 <b>＋ PDF 교재 추가</b>로 올려 보세요.</p></div>`}</div>
+  </div>`;
+}
+// 뷰어: 쪽 자리만 먼저 깔고, 화면 근처 쪽만 그려요(멀어지면 그림을 비워 메모리 아끼기)
+function closeReader(){
+  const R = S.reader; if (!R) return;
+  R.io && R.io.disconnect(); R.cur && saveLastPage(R.id, R.cur, true);
+  try { R.doc && R.doc.destroy(); } catch (e) {}
+  S.reader = null;
+}
+async function mountReader(){
+  const id = S.bookId, b = S.books.find(x => x.id === id), box = $("#rd-pages"); if (!b || !box) return;
+  let R = S.reader;
+  if (!R || R.id !== id) {
+    closeReader();
+    R = S.reader = { id, doc: null, cur: S.bookGo || b.last_page || 1, ars: {} };
+    try {
+      const [buf] = await Promise.all([bookData(b), loadBookPages(id)]);
+      const lib = await pdfjs();
+      R.doc = await lib.getDocument(pdfOpts(new Uint8Array(buf))).promise;
+    } catch (e) { box.innerHTML = `<p class="note center">교재를 열지 못했어요: ${esc(e.message || String(e))}</p>`; return; }
+    if (S.reader !== R) { try { R.doc.destroy(); } catch (e) {} return; }
+  } else if (S.bookGo) R.cur = S.bookGo;
+  const n = R.doc.numPages;
+  box.innerHTML = Array.from({ length: n }, (_, i) => { const p = i + 1, pid = pageId(id, p); return `<div class="pg" data-p="${p}" data-pid="${pid}" style="--ar:${R.ars[p] || b.page_ar || 0.707}"><div class="pg-sheet"></div><span class="pg-n">${p}</span></div>`; }).join("");
+  R.io && R.io.disconnect();
+  R.io = new IntersectionObserver(ents => ents.forEach(en => { const el = en.target; if (en.isIntersecting) renderPage(R, el); else releasePage(el); }), { root: null, rootMargin: "120% 0px" });
+  $$(".pg", box).forEach(el => R.io.observe(el));
+  const go = box.querySelector(`.pg[data-p="${R.cur}"]`); if (go && R.cur > 1) go.scrollIntoView({ block: "start" });
+  S.bookGo = null;
+  const inp = $("#rd-page"); if (inp) inp.value = R.cur;
+  if (R.cur !== b.last_page) saveLastPage(id, R.cur);
+  trackPage(R);
+}
+async function renderPage(R, el){
+  const p = Number(el.dataset.p), sheet = el.querySelector(".pg-sheet");
+  if (!sheet._ink) {
+    const row = S.pages[el.dataset.pid];
+    attach(sheet, { key: `pdf:${el.dataset.pid}`, doc: row && row.ink, ar: R.ars[p] || Number(el.style.getPropertyValue("--ar")) || 0.707,
+      onChange: doc => { const r = ensurePage(R.id, p); r.ink = doc; queue("planner_book_pages", r); el.classList.toggle("inked", !!strokesOf(doc).length); } });
+    el.classList.toggle("inked", !!(row && strokesOf(row.ink).length));
+  }
+  const w = Math.round(el.clientWidth * Math.min(2, devicePixelRatio || 1));
+  if (el._w === w || el._busy) return;
+  el._busy = true;
+  try {
+    const pg = await R.doc.getPage(p), v1 = pg.getViewport({ scale: 1 }), ar = v1.width / v1.height;
+    if (Math.abs(ar - (R.ars[p] || 0)) > 0.002) { R.ars[p] = ar; el.style.setProperty("--ar", ar.toFixed(4)); }
+    const vp = pg.getViewport({ scale: w / v1.width });
+    let c = el.querySelector("canvas"); if (!c) { c = document.createElement("canvas"); c.className = "pg-c"; el.insertBefore(c, sheet); }
+    c.width = Math.round(vp.width); c.height = Math.round(vp.height);
+    el._task && el._task.cancel();
+    el._task = pg.render({ canvasContext: c.getContext("2d"), viewport: vp });
+    await el._task.promise; el._w = w;
+  } catch (e) { if (!e || e.name !== "RenderingCancelledException") console.warn("pdf", e); }
+  el._busy = false; el._task = null;
+}
+function releasePage(el){
+  el._task && el._task.cancel();
+  const c = el.querySelector("canvas"); if (c) { c.width = 0; c.height = 0; c.remove(); }
+  el._w = 0;
+}
+function trackPage(R){
+  const box = $("#rd-pages"); if (!box) return;
+  const on = () => {
+    if (S.reader !== R) { removeEventListener("scroll", on); return; }
+    const mid = innerHeight * 0.35; let best = null;
+    for (const el of box.children) { const r = el.getBoundingClientRect(); if (r.top <= mid && r.bottom > mid) { best = el; break; } }
+    if (!best) return;
+    const p = Number(best.dataset.p); if (p === R.cur) return;
+    R.cur = p; const inp = $("#rd-page"); if (inp && document.activeElement !== inp) inp.value = p;
+    saveLastPage(R.id, p);
+  };
+  addEventListener("scroll", on, { passive: true });
+}
+let lpT;
+function saveLastPage(id, p, now){
+  const b = S.books.find(x => x.id === id); if (!b || b.last_page === p) return;
+  clearTimeout(lpT);
+  const go = () => { b.last_page = p; queue("planner_books", b); };
+  if (now) go(); else lpT = setTimeout(go, 1500);
+}
+function rdGo(p){
+  const R = S.reader, b = R && S.books.find(x => x.id === R.id); if (!b) return;
+  p = Math.max(1, Math.min(b.pages, p));
+  const el = document.querySelector(`.pg[data-p="${p}"]`); if (el) el.scrollIntoView({ block: "start", behavior: "smooth" });
+}
+// 지금 보는 쪽: PDF 그림 + 필기를 한 장으로, 글자도 같이 → AI 퀴즈
+async function pageSnapshot(R, p){
+  const pg = await R.doc.getPage(p), v1 = pg.getViewport({ scale: 1 }), W = 1400, vp = pg.getViewport({ scale: W / v1.width });
+  const c = document.createElement("canvas"); c.width = W; c.height = Math.round(vp.height);
+  const g = c.getContext("2d"); g.fillStyle = "#fff"; g.fillRect(0, 0, c.width, c.height);
+  await pg.render({ canvasContext: g, viewport: vp }).promise;
+  const row = S.pages[pageId(R.id, p)], st = strokesOf(row && row.ink);
+  if (st.length) {
+    const ar = v1.width / v1.height, PH = 1000 / ar;
+    const paths = st.map(x => { const m = strokeSvg(x, ar).match(/ d="([^"]+)"/); if (!m) return ""; const hl = x.t === "hl", col = /^#/.test(x.c || "") ? x.c : (TOKEN_HEX[x.c] || "#1d1d1f"); return `<path d="${m[1]}" fill="${col}"${hl ? ' fill-opacity=".35"' : ""}/>`; }).join("");
+    const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 ${PH.toFixed(2)}" width="${c.width}" height="${c.height}">${paths}</svg>`;
+    const img = new Image(); img.src = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(svg);
+    try { await img.decode(); g.drawImage(img, 0, 0, c.width, c.height); } catch (e) {}
+  }
+  let text = "";
+  try { const tc = await pg.getTextContent(); text = tc.items.map(x => x.str).join(" ").replace(/\s+/g, " ").trim(); } catch (e) {}
+  return { img: c.toDataURL("image/jpeg", 0.8), text };
+}
+async function pdfQuiz(span){
+  if (S.local || !sb) { toast("AI 퀴즈는 로그인하면 쓸 수 있어요"); return; }
+  const R = S.reader, b = R && S.books.find(x => x.id === R.id); if (!R || !R.doc || !b) return;
+  const from = R.cur, to = Math.min(b.pages, from + span - 1);
+  toast(span > 1 ? `${from}~${to}쪽을 읽는 중…` : `${from}쪽을 읽는 중…`);
+  const shots = [];
+  for (let p = from; p <= to; p++) shots.push(await pageSnapshot(R, p));
+  const text = shots.map((x, i) => x.text ? `[${from + i}쪽]\n${x.text}` : "").filter(Boolean).join("\n\n").slice(0, 6000);
+  makeQuiz({ kind: "pdf", text, images: shots.map(x => x.img), topic: `${b.title} p.${from}${to > from ? `–${to}` : ""}`, sj: b.subject_id }, S.qzN || 5);
+}
+
 // ---------- 이벤트 ----------
 const app = document.getElementById("app");
 document.addEventListener("input", e => {
@@ -2092,6 +2326,9 @@ document.addEventListener("input", e => {
 });
 document.addEventListener("change", e => {
   const t = e.target;
+  if (t.id === "bk-file") { addBookFile(t.files && t.files[0]); t.value = ""; return; }
+  if (t.dataset.bksj) { const b = S.books.find(x => x.id === t.dataset.bksj); if (b) { b.subject_id = t.value || null; queue("planner_books", b); paint(); } return; }
+  if (t.id === "rd-page") { rdGo(Number(t.value) || 1); t.blur(); return; }
   if (t.dataset.nt) { saveNotify({ [t.dataset.nt]: t.dataset.nt === "blk_lead" ? Number(t.value) : t.value }); return; }
   if (t.dataset.pp && S.pp) { if (t.dataset.pp !== "z") Ink.setPen(S.pp, { c: Ink.pens[S.pp].c }); return; }
   if (t.dataset.s && t.dataset.sid && (t.type === "date" || t.type === "color" || t.tagName === "SELECT")) { const x = S.subjects.find(y => y.id === t.dataset.sid); if (x) setSubj(x, t.dataset.s, t.value); return; }
@@ -2161,6 +2398,10 @@ document.addEventListener("click", e => {
   if (A.qa != null && S.quiz) { answerQuiz(A.qa); return; }
   if (A.qself != null && S.quiz) { if (A.qself === "skip") { S.quiz.pend = ""; answerQuiz("", false); } else answerQuiz(S.quiz.pend, A.qself === "1"); return; }
   if (A.qzn) { S.qzN = Number(A.qzn); openQuiz(); return; }
+  if (A.qzn2) { S.qzN = Number(A.qzn2); $$("[data-qzn2]").forEach(x => x.classList.toggle("on", x.dataset.qzn2 === A.qzn2)); return; }
+  if (A.pdfq) { closeModal(); pdfQuiz(Number(A.pdfq)); return; }
+  if (A.bkdel) { delBook(A.bkdel); return; }
+  if (A.bkren) { const b = S.books.find(x => x.id === A.bkren); if (!b) return; const v = prompt("교재 이름", b.title); if (v && v.trim()) { b.title = v.trim().slice(0, 80); queue("planner_books", b); paint(); } return; }
   if (A.qzsrc) { makeQuiz({ kind: A.qzsrc, i: A.i === "" ? null : Number(A.i) }, S.qzN || 5); return; }
   if (A.qzf) { S.quiz.f = A.qzf; openQuiz(); return; }
   if (A.wdel) { const w = S.wrongs.find(x => x.id === A.wdel); if (w && confirm("이 오답을 지울까요?")) delWrong(w.id).then(() => { openQuiz(); paintRecall(); }); return; }
@@ -2251,13 +2492,22 @@ document.addEventListener("click", e => {
     case "brk-x": S.brk = null; refreshHud(); paintFocus(); tick(true); break;
     case "routines": S.modal = "routines"; openModal(routinesHtml()); break;
     case "subjects": S.modal = "subjects"; openModal(subjectsHtml()); break;
+    case "rd-zoom": { S.bookZoom = Math.max(1, Math.min(2.5, Math.round(((S.bookZoom || 1) + Number(A.z) * 0.25) * 100) / 100)); const box = $("#rd-pages"); if (box) { const cur = S.reader && S.reader.cur; box.style.setProperty("--zw", S.bookZoom); $$(".pg", box).forEach(el => { el._w = 0; }); S.reader && S.reader.io && $$(".pg", box).forEach(el => { S.reader.io.unobserve(el); S.reader.io.observe(el); }); if (cur) rdGo(cur); } break; }
+    case "pdf-quiz": { S.modal = "pdfq"; openModal(`<h2>✦ 교재로 AI 퀴즈</h2><p class="note">지금 보는 쪽의 글자와 필기(밑줄·메모 포함)를 AI가 읽고 문제를 내요.</p><div class="qz-cnt"><span>문제 수</span>${[5, 10].map(n => `<button class="chip${(S.qzN || 5) === n ? " on" : ""}" data-qzn2="${n}">${n}문제</button>`).join("")}</div><div class="pdfq"><button class="btn ai" data-pdfq="1">이 쪽 (p.${S.reader ? S.reader.cur : 1})</button><button class="btn" data-pdfq="2">이 쪽 + 다음 쪽</button><button class="btn" data-pdfq="3">3쪽 (p.${S.reader ? S.reader.cur : 1}~)</button></div><div class="row"><span></span><button class="btn" data-act="close">닫기</button></div>`); break; }
+    case "pdf-recall": {
+      const R = S.reader, b = R && S.books.find(x => x.id === R.id); if (!b) break;
+      const title = `${b.title} p.${R.cur}`;
+      if (S.recalls.some(r => !r.done && r.title === title)) { toast("이미 복습에 넣은 쪽이에요"); break; }
+      addRecall({ title, note: "📖 교재", subject_id: b.subject_id || null, src_day: today() });
+      toast(`p.${R.cur}을 내일부터 복습해요 (1·3·7·14·30·60일)`); break;
+    }
     case "quiz": if (!S.quiz || S.quiz.st === "notes" || (S.quiz.st === "run" && S.quiz.i >= S.quiz.qs.length)) S.quiz = { st: "pick" }; openQuiz(); break;
     case "quiz-blk": { const i = Number(A.i); S.quiz = { st: "pick" }; makeQuiz({ kind: "blk", i }, S.qzN || 5); break; }
     case "qz-next": S.quiz.i++; openQuiz(); break;
     case "qz-notes": S.quiz = { st: "notes", f: "open", back: S.quiz && S.quiz.st !== "notes" ? S.quiz : null }; openQuiz(); break;
     case "qz-back": S.quiz = S.quiz && S.quiz.back && S.quiz.back.st === "run" && S.quiz.back.i < S.quiz.back.qs.length ? S.quiz.back : { st: "pick" }; openQuiz(); break;
     case "qz-retry": startRetry(); break;
-    case "qz-again": { const src = S.quiz.src; makeQuiz(src.kind === "text" ? src : { kind: src.kind, i: src.i, text: src.text, sj: src.sj }, S.quiz.count || 5); break; }
+    case "qz-again": { const src = S.quiz.src; makeQuiz(src.kind === "text" || src.kind === "pdf" ? src : { kind: src.kind, i: src.i, text: src.text, sj: src.sj }, S.quiz.count || 5); break; }
     case "recall": {
       const b = (S.blocks[S.day] || [])[Number(A.i)]; if (!b || !b.keyword.trim()) break;
       const r = recallOf(b);
@@ -2291,7 +2541,11 @@ app.addEventListener("dragend", () => { dragFrom = null; $$(".blk.dragging,.blk.
 function go(d){ location.hash = S.view === "week" ? `#/week?d=${d}` : `#/?d=${d}`; }
 async function route(){
   const h = location.hash.slice(1) || "/", [path, qs] = h.split("?"), q = new URLSearchParams(qs || "");
-  S.view = path.startsWith("/week") ? "week" : path.startsWith("/month") ? "month" : path.startsWith("/goals") ? "goals" : "day";
+  S.view = path.startsWith("/week") ? "week" : path.startsWith("/month") ? "month" : path.startsWith("/goals") ? "goals" : path.startsWith("/books") ? "books" : "day";
+  const nb = S.view === "books" ? q.get("id") : null;
+  if (S.reader && S.reader.id !== nb) closeReader();
+  S.bookId = nb; S.bookGo = Number(q.get("p")) || null;
+  if (S.view === "books") { S.inkPanel = false; paint(); return; }
   if (q.get("d") && /^\d{4}-\d{2}-\d{2}$/.test(q.get("d"))) S.day = q.get("d");
   else if (S.view === "day" && path === "/") S.day = today();
   S.autoDay = S.view === "day" && !q.get("d");
@@ -2329,8 +2583,8 @@ function seedVisible(){
 // ---------- 시작 ----------
 async function start(){
   S.ready = true;
-  if (S.local) { S.user = null; await Promise.all([loadGoals(), loadRoutines(), loadSubjects(), loadRecalls(), loadWrongs()]); route(); return; }
-  await Promise.all([loadGoals().catch(() => {}), loadRoutines().catch(() => {}), loadSubjects().catch(() => {}), loadRecalls().catch(() => {}), loadWrongs().catch(() => {}), flush()]);
+  if (S.local) { S.user = null; await Promise.all([loadGoals(), loadRoutines(), loadSubjects(), loadRecalls(), loadWrongs(), loadBooks()]); route(); return; }
+  await Promise.all([loadGoals().catch(() => {}), loadRoutines().catch(() => {}), loadSubjects().catch(() => {}), loadRecalls().catch(() => {}), loadWrongs().catch(() => {}), loadBooks().catch(() => {}), flush()]);
   subscribe();
   route();
 }

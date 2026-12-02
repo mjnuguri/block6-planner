@@ -377,3 +377,73 @@ end $$;
 -- 과목마다 뽀모도로 기본 길이(집중·휴식 분). 비워 두면 기기 설정을 따라요.
 alter table public.planner_subjects add column if not exists session_min int;
 alter table public.planner_subjects add column if not exists rest_min int;
+
+-- ---------- PDF 교재 · 페이지 필기 ----------
+-- PDF 파일은 Storage 'planner-pdf' 버킷의 {user_id}/{book_id}.pdf 에, 페이지마다 필기는 planner_book_pages 에.
+create table if not exists public.planner_books (
+  id          uuid primary key default gen_random_uuid(),
+  user_id     uuid not null default auth.uid() references auth.users(id) on delete cascade,
+  subject_id  uuid references public.planner_subjects(id) on delete set null,
+  title       text not null default '',
+  path        text not null default '',
+  pages       int  not null default 0,
+  size        bigint not null default 0,
+  last_page   int  not null default 1,
+  page_ar     numeric not null default 0.707,
+  sort        int  not null default 0,
+  created_at  timestamptz not null default now(),
+  updated_at  timestamptz not null default now()
+);
+create table if not exists public.planner_book_pages (
+  id          uuid primary key,                         -- 책 id 앞 24자리 + 페이지 번호 (기기마다 같은 id)
+  user_id     uuid not null default auth.uid() references auth.users(id) on delete cascade,
+  book_id     uuid not null references public.planner_books(id) on delete cascade,
+  page        int  not null,
+  ink         jsonb not null default '{}'::jsonb,
+  created_at  timestamptz not null default now(),
+  updated_at  timestamptz not null default now(),
+  unique (user_id, book_id, page)
+);
+drop trigger if exists trg_planner_books_touch on public.planner_books;
+create trigger trg_planner_books_touch before update on public.planner_books for each row execute function public.touch_updated_at();
+drop trigger if exists trg_planner_book_pages_touch on public.planner_book_pages;
+create trigger trg_planner_book_pages_touch before update on public.planner_book_pages for each row execute function public.touch_updated_at();
+
+create or replace function public.planner_page_ink(p_id uuid, p_book uuid, p_page int, p_add jsonb, p_del text[], p_ar numeric)
+returns timestamptz language plpgsql security invoker set search_path = public as $$
+declare t timestamptz;
+begin
+  insert into public.planner_book_pages (id, user_id, book_id, page) values (p_id, auth.uid(), p_book, p_page) on conflict (id) do nothing;
+  update public.planner_book_pages set ink = public.planner_ink_merge(ink, p_add, p_del, p_ar)
+   where id = p_id and user_id = auth.uid() returning updated_at into t;
+  return t;
+end $$;
+revoke all on function public.planner_page_ink(uuid, uuid, int, jsonb, text[], numeric) from public, anon;
+grant execute on function public.planner_page_ink(uuid, uuid, int, jsonb, text[], numeric) to authenticated;
+
+do $$
+declare t text;
+begin
+  foreach t in array array['planner_books', 'planner_book_pages'] loop
+    execute format('alter table public.%I enable row level security', t);
+    execute format('drop policy if exists "own rows" on public.%I', t);
+    execute format('create policy "own rows" on public.%I for all to authenticated using (auth.uid() = user_id) with check (auth.uid() = user_id)', t);
+    execute format('grant select, insert, update, delete on public.%I to authenticated', t);
+    if not exists (select 1 from pg_publication_tables where pubname = 'supabase_realtime' and schemaname = 'public' and tablename = t) then
+      execute format('alter publication supabase_realtime add table public.%I', t);
+    end if;
+  end loop;
+end $$;
+
+-- Storage: 비공개 버킷, 자기 폴더({user_id}/...)만
+insert into storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
+values ('planner-pdf', 'planner-pdf', false, 52428800, array['application/pdf'])
+on conflict (id) do update set public = false, file_size_limit = 52428800, allowed_mime_types = array['application/pdf'];
+drop policy if exists "planner-pdf own read" on storage.objects;
+drop policy if exists "planner-pdf own insert" on storage.objects;
+drop policy if exists "planner-pdf own update" on storage.objects;
+drop policy if exists "planner-pdf own delete" on storage.objects;
+create policy "planner-pdf own read" on storage.objects for select to authenticated using (bucket_id = 'planner-pdf' and (storage.foldername(name))[1] = auth.uid()::text);
+create policy "planner-pdf own insert" on storage.objects for insert to authenticated with check (bucket_id = 'planner-pdf' and (storage.foldername(name))[1] = auth.uid()::text);
+create policy "planner-pdf own update" on storage.objects for update to authenticated using (bucket_id = 'planner-pdf' and (storage.foldername(name))[1] = auth.uid()::text);
+create policy "planner-pdf own delete" on storage.objects for delete to authenticated using (bucket_id = 'planner-pdf' and (storage.foldername(name))[1] = auth.uid()::text);
