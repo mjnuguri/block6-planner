@@ -330,3 +330,7 @@ begin
     alter publication supabase_realtime add table public.planner_recalls;
   end if;
 end $$;
+
+-- ---------- 순공 시간 · 딴짓 기록 ----------
+-- distractions: [{ "s": 시작, "e": 끝(딴짓 중이면 null), "k": 이유 }] — 타이머 시간에서 빼면 순공 시간
+alter table public.planner_blocks add column if not exists distractions jsonb not null default '[]'::jsonb;

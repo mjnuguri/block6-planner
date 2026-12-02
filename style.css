@@ -715,3 +715,32 @@ body[data-layout="phone"] .mc-dots i { width: 1.3cqw; height: 1.3cqw; }
   .rc-btn button { flex: 1; }
 }
 .bf-r { flex-wrap: wrap; justify-content: flex-end; row-gap: 4px; }
+
+/* ---------- 순공 · 딴짓 ---------- */
+#netday:empty { display: none; }
+.netc { display: grid; gap: 8px; }
+.net-k { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; }
+.net-k div { display: grid; gap: 2px; }
+.net-k b { font-size: 19px; font-weight: 900; }
+.net-k div:first-child b { color: var(--acc); }
+.net-k small { font-size: 11.5px; color: var(--sub); }
+.net-bar { display: flex; height: 10px; border-radius: 5px; background: var(--card2); overflow: hidden; }
+.net-bar i { background: var(--acc); } .net-bar em { background: #e0645c; }
+.net-lg { font-size: 11.5px; color: var(--mute); display: flex; align-items: center; gap: 5px; }
+.net-lg i, .net-lg em, .net-lg u { display: inline-block; width: 9px; height: 9px; border-radius: 2px; background: var(--acc); }
+.net-lg em { background: #e0645c; margin-left: 6px; } .net-lg u { background: var(--card2); border: 1px solid var(--line2); margin-left: 6px; }
+.dwhy { display: flex; gap: 6px; flex-wrap: wrap; }
+.dlog summary { cursor: pointer; font-size: 12.5px; color: var(--sub); font-weight: 700; }
+.dlog div { display: grid; grid-template-columns: 3.2em auto auto 1fr; gap: 8px; align-items: baseline; font-size: 12.5px; padding: 4px 0; border-bottom: 1px dashed var(--line); }
+.dlog small { color: var(--mute); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: right; }
+.dbox { display: flex; flex-direction: column; align-items: center; gap: 6px; margin-top: 14px; }
+.dbox .note { font-size: 12px; }
+.dbox.on { flex-direction: row; gap: 12px; padding: 10px 16px; border-radius: 14px; background: color-mix(in srgb, #e0645c 14%, var(--card)); }
+.dbox.on b { color: #c2433b; } .dbox.on .num { font-size: 18px; font-weight: 800; }
+.dbox.pick small { color: var(--sub); font-weight: 700; }
+.dchips { display: flex; gap: 6px; flex-wrap: wrap; justify-content: center; max-width: 460px; }
+.dchips .chip { padding: 7px 12px; font-size: 13.5px; }
+.dchips .chip.ghost { border-style: dashed; color: var(--mute); }
+.hud-d { font-size: 14px; padding: 4px 8px; border-radius: 9px; border: 1px solid var(--line2); white-space: nowrap; }
+.hud-d.on { background: color-mix(in srgb, #e0645c 16%, var(--card)); color: #c2433b; border-color: transparent; font-weight: 800; }
+@media (max-width: 560px) { .net-k { grid-template-columns: repeat(2, 1fr); } }
