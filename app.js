@@ -39,6 +39,8 @@ const S = {
   routines: [],
   subjects: [],        // 과목 · 시험
   recalls: [],         // 간격 반복 복습
+  wrongs: [],          // 오답노트
+  quiz: null,          // 지금 푸는 퀴즈
   months: new Set(),   // 불러온 달 'YYYY-MM'
   goalYear: new Date().getMonth() >= 10 ? new Date().getFullYear() + 1 : new Date().getFullYear(),
   goalMonth: null,
@@ -78,6 +80,7 @@ function ingest(table, row){
   } else if (table === "planner_days") S.days[row.day] = row;
   else if (table === "planner_goals") { const i = S.goals.findIndex(g => g.id === row.id); if (i >= 0) S.goals[i] = row; else S.goals.push(row); }
   else if (table === "planner_routines") { const i = S.routines.findIndex(g => g.id === row.id); if (i >= 0) S.routines[i] = row; else S.routines.push(row); }
+  else if (table === "planner_wrongs") { const i = S.wrongs.findIndex(g => g.id === row.id); if (i >= 0) S.wrongs[i] = row; else S.wrongs.push(row); }
   else if (table === "planner_recalls") { const i = S.recalls.findIndex(g => g.id === row.id); if (i >= 0) S.recalls[i] = row; else S.recalls.push(row); }
   else if (table === "planner_subjects") { const i = S.subjects.findIndex(g => g.id === row.id); if (i >= 0) S.subjects[i] = row; else S.subjects.push(row); }
 }
@@ -91,10 +94,11 @@ const DATA_F = {
   planner_days: ["focus", "inbox", "note_text", "review", "mood", "planned_at", "reviewed_at", "seeded"],
   planner_goals: ["level", "period", "parent_id", "title", "color", "target", "done", "sort"],
   planner_routines: ["keyword", "detail", "tag", "slot", "dows", "time_hint", "active", "sort"],
+  planner_wrongs: ["subject_id", "block_id", "source", "kind", "q", "choices", "answer", "explain", "concept", "my_answer", "wrong_count", "streak", "status", "due", "last_at"],
   planner_recalls: ["subject_id", "block_id", "title", "note", "src_day", "stage", "due", "done", "history"],
   planner_subjects: ["name", "color", "weekly_goal_min", "exam_name", "exam_date", "total_units", "unit_label", "done_units", "review_days", "active", "sort"],
 };
-const INK_F = { planner_blocks: ["ink"], planner_days: ["ink", "note_ink", "month_ink"], planner_goals: [], planner_routines: [], planner_subjects: [], planner_recalls: [] };
+const INK_F = { planner_blocks: ["ink"], planner_days: ["ink", "note_ink", "month_ink"], planner_goals: [], planner_routines: [], planner_subjects: [], planner_recalls: [], planner_wrongs: [] };
 const BASE = {};
 const kOf = (table, row) => `${table}|${table === "planner_days" ? row.day : row.id}`;
 const clone = o => o === undefined ? undefined : JSON.parse(JSON.stringify(o));
@@ -129,6 +133,7 @@ function localOf(table, k, fallback){
   if (table === "planner_routines") return S.routines.find(g => g.id === id) || fallback;
   if (table === "planner_subjects") return S.subjects.find(g => g.id === id) || fallback;
   if (table === "planner_recalls") return S.recalls.find(g => g.id === id) || fallback;
+  if (table === "planner_wrongs") return S.wrongs.find(g => g.id === id) || fallback;
   for (const a of Object.values(S.blocks)) for (const b of a) if (b && b.id === id) return b;
   return fallback;
 }
@@ -148,7 +153,7 @@ function ingestServer(table, r){
 
 // 이 기기에서만 쓰는 모드 (로그인 없이)
 const LOCAL = {
-  db: () => { const d = LS.get("b6:local", { blocks: {}, days: {}, goals: {} }); d.routines = d.routines || {}; d.subjects = d.subjects || {}; d.recalls = d.recalls || {}; return d; },
+  db: () => { const d = LS.get("b6:local", { blocks: {}, days: {}, goals: {} }); d.routines = d.routines || {}; d.subjects = d.subjects || {}; d.recalls = d.recalls || {}; d.wrongs = d.wrongs || {}; return d; },
   save(table, row){ const db = this.db(); const k = table.replace("planner_", ""); db[k][table === "planner_days" ? row.day : row.id] = row; LS.set("b6:local", db); },
   del(table, id){ const db = this.db(); delete db[table.replace("planner_", "")][id]; LS.set("b6:local", db); },
 };
@@ -209,7 +214,7 @@ async function flush(){
   flushing = true;
   let failed = false;
   // 목표 → 하루 → 블럭 순서 (블럭이 목표를 가리키니까)
-  const order = { planner_goals: 0, planner_routines: 0, planner_subjects: 0, planner_recalls: 1, planner_days: 1, planner_blocks: 2 };
+  const order = { planner_goals: 0, planner_routines: 0, planner_subjects: 0, planner_recalls: 1, planner_wrongs: 1, planner_days: 1, planner_blocks: 2 };
   keys.sort((a, b) => order[OB[a].table] - order[OB[b].table]);
   for (const k of keys) {
     const e = OB[k]; if (!e) continue;
@@ -290,24 +295,25 @@ let channel = null;
 function subscribe(){
   if (S.local || !sb || channel) return;
   channel = sb.channel("planner-" + S.user.id);
-  ["planner_blocks", "planner_days", "planner_goals", "planner_routines", "planner_subjects", "planner_recalls"].forEach(table => channel.on("postgres_changes", { event: "*", schema: "public", table, filter: `user_id=eq.${S.user.id}` }, p => onRemote(table, p)));
+  ["planner_blocks", "planner_days", "planner_goals", "planner_routines", "planner_subjects", "planner_recalls", "planner_wrongs"].forEach(table => channel.on("postgres_changes", { event: "*", schema: "public", table, filter: `user_id=eq.${S.user.id}` }, p => onRemote(table, p)));
   channel.subscribe(st => { if (st === "SUBSCRIBED" && S.ready) refreshAll(); });   // 다시 연결되면 놓친 것 채우기
 }
 function onRemote(table, p){
-  if (p.eventType === "DELETE") { if (table === "planner_goals" && p.old && p.old.id) { S.goals = S.goals.filter(g => g.id !== p.old.id); paintSoft(); } if (table === "planner_routines" && p.old && p.old.id) { S.routines = S.routines.filter(g => g.id !== p.old.id); if (S.modal === "routines") openModal(routinesHtml()); } if (table === "planner_subjects" && p.old && p.old.id) { S.subjects = S.subjects.filter(g => g.id !== p.old.id); paintSoft(); } if (table === "planner_recalls" && p.old && p.old.id) { S.recalls = S.recalls.filter(g => g.id !== p.old.id); paintRecall(); } return; }
+  if (p.eventType === "DELETE") { if (table === "planner_goals" && p.old && p.old.id) { S.goals = S.goals.filter(g => g.id !== p.old.id); paintSoft(); } if (table === "planner_routines" && p.old && p.old.id) { S.routines = S.routines.filter(g => g.id !== p.old.id); if (S.modal === "routines") openModal(routinesHtml()); } if (table === "planner_subjects" && p.old && p.old.id) { S.subjects = S.subjects.filter(g => g.id !== p.old.id); paintSoft(); } if (table === "planner_recalls" && p.old && p.old.id) { S.recalls = S.recalls.filter(g => g.id !== p.old.id); paintRecall(); } if (table === "planner_wrongs" && p.old && p.old.id) { S.wrongs = S.wrongs.filter(g => g.id !== p.old.id); paintRecall(); } return; }
   const r = p.new; if (!r) return;
   if (!ingestServer(table, r)) return;
   if (table === "planner_blocks" && S.view === "day" && r.day === S.day) { paintBlocks(); return; }
   if (table === "planner_days" && S.view === "day" && r.day === S.day) { patchDay(); if (S.modal === "wiz") repaintWiz(); return; }
   if (table === "planner_routines") { if (S.modal === "routines" && !$(".mbox").contains(document.activeElement)) openModal(routinesHtml()); return; }
   if (table === "planner_recalls") { paintRecall(); return; }
+  if (table === "planner_wrongs") { paintRecall(); if (S.modal === "quiz" && S.quiz && S.quiz.st === "notes") openQuiz(); return; }
   if (table === "planner_subjects") { if (S.modal === "subjects") { if (!$(".mbox").contains(document.activeElement)) openModal(subjectsHtml()); paintDday(); return; } paintSoft(); return; }
   paintSoft();
 }
 async function refreshAll(){
   if (S.local || !S.user) return;
   const months = [...S.months]; S.months.clear();
-  try { await Promise.all([loadGoals(), loadRoutines(), loadSubjects(), loadRecalls(), ...months.map(loadMonth), loadAround(S.day)]); seedVisible(); paintSoft(); } catch (e) {}
+  try { await Promise.all([loadGoals(), loadRoutines(), loadSubjects(), loadRecalls(), loadWrongs(), ...months.map(loadMonth), loadAround(S.day)]); seedVisible(); paintSoft(); } catch (e) {}
 }
 
 // ---------- AI 코치 ----------
@@ -564,7 +570,7 @@ function blockHtml(i){
     <div class="bf">
       ${b && (sess(b).length || planMin(b)) ? `<div class="pva">${pvaHtml(b)}</div>` : ""}
       <span class="sts">${Object.entries(STS).map(([k, t]) => `<button class="sb sb-${k}${st === k ? " on" : ""}" data-st="${k}" data-i="${i}">${t}</button>`).join("")}</span>
-      <span class="bf-r">${S.subjects.length ? `<select data-f="subject_id" data-i="${i}" aria-label="과목">${subjOpts(b)}</select>` : ""}<select data-f="goal_id" data-i="${i}" aria-label="주간 목표">${goalOpts(b)}</select>${empty ? "" : recallBtn(b, i)}${empty && !(b && strokesOf(b.ink).length) ? "" : `<button class="clr" data-act="clear" data-i="${i}" title="블럭 비우기">비우기</button>`}</span>
+      <span class="bf-r">${S.subjects.length ? `<select data-f="subject_id" data-i="${i}" aria-label="과목">${subjOpts(b)}</select>` : ""}<select data-f="goal_id" data-i="${i}" aria-label="주간 목표">${goalOpts(b)}</select>${empty ? "" : recallBtn(b, i) + `<button class="rcb qz" data-act="quiz-blk" data-i="${i}" title="이 블럭 노트·필기로 AI 퀴즈">✦ 퀴즈</button>`}${empty && !(b && strokesOf(b.ink).length) ? "" : `<button class="clr" data-act="clear" data-i="${i}" title="블럭 비우기">비우기</button>`}</span>
       ${sj && sj.total_units ? `<label class="units"><span>진도</span><input type="number" inputmode="numeric" min="0" data-f="units" data-i="${i}" value="${b.units || ""}" placeholder="0"><span>${esc(sj.unit_label || "쪽")}</span><small class="note">${esc(sj.name)} ${sj.done_units}/${sj.total_units}${esc(sj.unit_label || "쪽")}</small></label>` : ""}
       <label class="pdca"><b>C</b><input data-f="check_note" data-i="${i}" placeholder="한 줄 회고 — 어땠나요?" value="${esc(b && b.check_note)}" maxlength="80"></label>
       <label class="pdca"><b>A</b><input data-f="act_note" data-i="${i}" placeholder="다음엔 이렇게" value="${esc(b && b.act_note)}" maxlength="80"></label>
@@ -620,6 +626,7 @@ function reportHtml(mon){
     ${netWeekHtml(mon)}
     ${subjWeekHtml(mon)}
     ${recallWeekHtml(mon)}
+    ${wrongWeekHtml(mon)}
     <div class="bars">${w.days.map(x => `<button data-go="${x.d}" class="${x.d === S.day ? "sel" : ""}"><span class="bar"><i style="height:${x.planned / max * 100}%"></i><em style="height:${x.done / max * 100}%"></em></span><small>${WD[pd(x.d).getDay()]}</small></button>`).join("")}</div>
     ${wk.length ? `<h4>주간 블럭 배분</h4>${wk.map(g => { const u = goalUse(g, mon), t = g.target || 0; return `<div class="alloc" style="--g:${goalColor(g)}"><span>◆ ${esc(g.title)}</span><span class="num">${u.done}/${t || u.used}</span><span class="meter"><i style="width:${t ? Math.min(100, u.used / t * 100) : 0}%"></i><em style="width:${t ? Math.min(100, u.done / t * 100) : 0}%"></em></span></div>`; }).join("")}` : `<p class="note">주간 목표를 정하면 블럭 배분이 여기 보여요.</p>`}
   </section>`;
@@ -908,7 +915,7 @@ function ritualHtml(){
   const r = ritualState();
   if (r.morningDue) return `<button class="ritual due am" data-act="wiz-am"><span>☀︎</span><b>아침 계획 3분</b><small>어제 남은 일 정리 → 6블럭 채우기 → ★코어 고르기</small><em>시작 ›</em></button>`;
   if (r.eveningDue) return `<button class="ritual due pm" data-act="wiz-pm"><span>☾</span><b>저녁 회고 3분</b><small>블럭마다 완료·미룸 체크 → 한 줄 회고 → 내일 준비</small><em>시작 ›</em></button>`;
-  return `<div class="rituals"><button class="chip${r.planned ? " on" : ""}" data-act="wiz-am">☀︎ 아침 계획${r.planned ? " ✓" : ""}</button><button class="chip${r.reviewed ? " on" : ""}" data-act="wiz-pm">☾ 저녁 회고${r.reviewed ? " ✓" : ""}</button><button class="chip" data-act="routines">↻ 반복 블럭</button><button class="chip" data-act="subjects">📚 과목·시험</button></div>`;
+  return `<div class="rituals"><button class="chip${r.planned ? " on" : ""}" data-act="wiz-am">☀︎ 아침 계획${r.planned ? " ✓" : ""}</button><button class="chip${r.reviewed ? " on" : ""}" data-act="wiz-pm">☾ 저녁 회고${r.reviewed ? " ✓" : ""}</button><button class="chip" data-act="routines">↻ 반복 블럭</button><button class="chip" data-act="subjects">📚 과목·시험</button><button class="chip" data-act="quiz">✦ 퀴즈·오답노트</button></div>`;
 }
 function streak(){
   let n = 0, d = today();
@@ -1356,6 +1363,7 @@ function weekPayload(mon){
   if (subjects.length) goals.push(...subjects.map(x => ({ title: `과목 ${x.name}${x.exam ? ` · 시험 ${x.exam}` : ""}${x.progress ? ` · 진도 ${x.progress}` : ""}`, target: Math.round(x.weeklyTargetMin / 60), used: Math.round(x.weekMin / 60), done: Math.round(x.weekMin / 60) })));
   return { mode: "planner_week", week: mon, days, goals,
     recall: recallWeek(mon),
+    wrongs: wrongWeek(mon),
     focus: (() => { const F = focRange(mon, addD(mon, 6)); return F.n ? { avg: +F.avg.toFixed(1), am: F.per[0] && +F.per[0].toFixed(1), pm: F.per[1] && +F.per[1].toFixed(1), ev: F.per[2] && +F.per[2].toFixed(1), rated: F.n, subjects: [...F.subj].map(([id, v]) => `${(S.subjects.find(x => x.id === id) || {}).name || "?"} ${v.toFixed(1)}`) } : null; })(),
     net: (() => { const n = netWeek(mon); return { netMin: Math.round(n.net / 60), seatMin: Math.round(n.seat / 60), netRate: n.seat ? Math.round(n.net / n.seat * 100) : null, distractions: n.n, distractMin: Math.round(n.dsec / 60), reasons: n.top.map(([k, v]) => `${DIST[k] || k} ${v.n}회 ${Math.round(v.s / 60)}분`) }; })(),
     stats: { done: w.done, planned: w.planned, core: w.core, coreDone: w.coreDone, moved: w.moved,
@@ -1642,6 +1650,7 @@ function recallHtml(){
       : total ? `<p class="rc-clear">오늘 복습 끝! 👏</p>` : `<p class="note">오늘 복습할 게 없어요. 블럭의 <b>🔁 복습</b>을 누르거나 아래에 적으면 1·3·7·14·30일 뒤에 다시 보여드려요.</p>`}
     ${doneT.length ? `<details class="rc-done"><summary>오늘 끝낸 복습 ${doneT.length}개</summary>${doneT.map(r => recallItem(r, "done")).join("")}</details>` : ""}
     <form class="addg" id="rc-add"><input placeholder="＋ 복습할 내용 (예: 3장 정규화, 영단어 Day 5)" maxlength="60">${S.subjects.length ? `<select id="rc-sj"><option value="">과목 없음</option>${S.subjects.filter(x => x.active !== false).map(x => `<option value="${x.id}">● ${esc(x.name)}</option>`).join("")}</select>` : ""}<button class="btn">추가</button></form>
+    ${wrongDueHtml()}
     ${soon.length ? `<small class="note rc-soon">내일 ${tmr}개 · 7일 안 ${wk}개 · 대기 ${soon.length}개</small>` : ""}
   </section>`;
 }
@@ -1786,6 +1795,197 @@ function focWeekHtml(mon){
   return `<p class="note">${focEmoji(F.avg)} 집중도 <b>${F.avg.toFixed(1)}</b>/5 (${F.n}세션)${best ? ` · ${PERIODS[best[1]][0]}에 가장 잘 돼요 (${best[0].toFixed(1)})` : ""}${sj.length ? ` · ${sj.map(([x, v]) => `${esc(x.name)} ${v.toFixed(1)}`).join(", ")}` : ""}</p>`;
 }
 
+// ---------- AI 퀴즈 · 오답노트 ----------
+// 블럭·노트의 글자와 손글씨(이미지로 바꿔서)를 AI에게 보내 퀴즈를 받아요. 틀린 문제는 오답노트에 남고, 2번 연속 맞히면 해결돼요.
+async function loadWrongs(){
+  if (S.local) { S.wrongs = Object.values(LOCAL.db().wrongs || {}); return; }
+  const since = new Date(Date.now() - 70 * 864e5).toISOString();
+  const { data, error } = await sb.from("planner_wrongs").select("*").or(`status.eq.open,updated_at.gte.${since}`).order("due");
+  if (error) return;
+  const ids = new Set(data.map(r => r.id));
+  S.wrongs = S.wrongs.filter(r => ids.has(r.id) || OB[kOf("planner_wrongs", r)]);
+  data.forEach(r => ingestServer("planner_wrongs", r));
+}
+async function delWrong(id){
+  S.wrongs = S.wrongs.filter(r => r.id !== id);
+  if (S.local) { LOCAL.del("planner_wrongs", id); return; }
+  delete OB[`planner_wrongs|${id}`]; delete BASE[`planner_wrongs|${id}`]; saveOB();
+  const { error } = await sb.from("planner_wrongs").delete().eq("id", id);
+  if (error) toast("삭제하지 못했어요: " + error.message);
+}
+// 필기 → 흰 바탕 검은 글씨 JPEG (페이지마다 한 장, 형광펜은 뺌)
+async function inkImages(doc, ar, max = 3){
+  const st = strokesOf(doc).filter(x => x.t !== "hl" && Array.isArray(x.p) && x.p.length);
+  if (!st.length) return [];
+  const PH = 1000 / ar, pages = new Map();
+  st.forEach(x => { const pg = Math.max(0, Math.floor(Math.min(...x.p.map(q => q[1])))); if (!pages.has(pg)) pages.set(pg, []); pages.get(pg).push(x); });
+  const out = [];
+  for (const pg of [...pages.keys()].sort((a, b) => a - b).slice(0, max)) {
+    const paths = pages.get(pg).map(x => { const m = strokeSvg(x, ar).match(/ d="([^"]+)"/); return m ? `<path d="${m[1]}"/>` : ""; }).join("");
+    const W = 1400, H = Math.round(W / ar), y0 = (PH * pg).toFixed(2);
+    const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 ${y0} 1000 ${PH.toFixed(2)}" width="${W}" height="${H}"><rect x="0" y="${y0}" width="1000" height="${PH.toFixed(2)}" fill="#fff"/><g fill="#111">${paths}</g></svg>`;
+    const img = new Image(); img.src = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(svg);
+    try { await img.decode(); } catch (e) { continue; }
+    const c = document.createElement("canvas"); c.width = W; c.height = H;
+    const g = c.getContext("2d"); g.fillStyle = "#fff"; g.fillRect(0, 0, W, H); g.drawImage(img, 0, 0, W, H);
+    out.push(c.toDataURL("image/jpeg", 0.85));
+  }
+  return out;
+}
+function quizSources(){
+  const d = S.days[S.day] || {}, out = [];
+  (S.blocks[S.day] || []).forEach((b, i) => {
+    if (!b || !b.keyword.trim()) return;
+    const n = strokesOf(b.ink).length, txt = [b.detail, b.check_note].filter(Boolean).join(" ").trim();
+    if (!n && !txt) return;
+    out.push({ kind: "blk", i, title: b.keyword.trim(), sub: `${SLOTS[i]}${n ? ` · ✏️ 필기 ${n}획` : ""}${txt ? ` · 메모 ${txt.length}자` : ""}`, sj: b.subject_id });
+  });
+  const nn = strokesOf(d.note_ink).length;
+  if (nn || (d.note_text || "").trim()) out.push({ kind: "note", title: "오늘의 노트", sub: `${nn ? `✏️ 필기 ${nn}획` : ""}${(d.note_text || "").trim() ? ` · 글 ${(d.note_text || "").trim().length}자` : ""}` });
+  return out;
+}
+async function makeQuiz(src, count){
+  if (S.local || !sb) { toast("AI 퀴즈는 로그인하면 쓸 수 있어요"); return; }
+  let text = "", images = [], topic = "", subject_id = null, block_id = null;
+  if (src.kind === "blk") {
+    const b = (S.blocks[S.day] || [])[src.i]; if (!b) return;
+    topic = b.keyword.trim(); subject_id = b.subject_id || null; block_id = b.id;
+    text = [b.keyword && `키워드: ${b.keyword}`, b.detail && `메모: ${b.detail}`, b.check_note && `회고: ${b.check_note}`].filter(Boolean).join("\n");
+    images = await inkImages(b.ink, BLOCK_AR);
+  } else if (src.kind === "note") {
+    const d = S.days[S.day] || {}; topic = "오늘의 노트"; text = (d.note_text || "").trim(); images = await inkImages(d.note_ink, NOTE_AR);
+  } else { text = src.text; topic = src.text.split("\n")[0].slice(0, 40); subject_id = src.sj || null; }
+  if (!text.trim() && !images.length) { toast("퀴즈로 만들 내용이 없어요. 메모를 적거나 필기를 해 주세요"); return; }
+  const sj = subject_id && S.subjects.find(x => x.id === subject_id);
+  S.quiz = { st: "busy", src: { ...src, topic, subject_id, block_id }, count };
+  openQuiz();
+  try {
+    const r = await fetch(CFG.supabaseUrl + "/functions/v1/ai", { method: "POST", headers: { "Content-Type": "application/json", Authorization: "Bearer " + await token(), apikey: CFG.supabaseAnonKey },
+      body: JSON.stringify({ mode: "planner_quiz", text, images, topic, subject: sj ? sj.name : "", count }) });
+    const j = await r.json();
+    if (!r.ok) throw new Error(j.error || "AI가 응답하지 않았어요");
+    const qs = (j.result && j.result.questions) || [];
+    if (!qs.length) { S.quiz = { st: "pick", err: (j.result && j.result.reason) || "문제를 만들 만한 내용이 부족했어요" }; openQuiz(); return; }
+    S.quiz = { st: "run", mode: "new", title: j.result.title || topic, src: S.quiz.src, qs, i: 0, res: [], count };
+  } catch (e) { S.quiz = { st: "pick", err: "퀴즈를 만들지 못했어요: " + e.message }; }
+  if (S.modal === "quiz") openQuiz(); else toast("✦ 퀴즈가 준비됐어요 — 퀴즈·오답노트를 눌러 풀어요");
+}
+function startRetry(){
+  const td = today(), open = S.wrongs.filter(w => w.status === "open").sort((a, b) => (a.due > td) - (b.due > td) || (a.due < b.due ? -1 : 1));
+  if (!open.length) { toast("다시 풀 오답이 없어요 👏"); return; }
+  S.quiz = { st: "run", mode: "retry", title: "오답 다시 풀기", qs: open.slice(0, 10).map(w => ({ kind: w.kind, q: w.q, choices: w.choices || [], answer: w.answer, explain: w.explain, concept: w.concept, wid: w.id })), i: 0, res: [] };
+  openQuiz();
+}
+const normAns = v => String(v || "").toLowerCase().replace(/[\s.,·'"()\-/~、]/g, "");
+const ansText = (q, a) => q.kind === "mc" ? (q.choices[Number(a)] ?? a) : a;
+function answerQuiz(v, forced){
+  const Q = S.quiz, q = Q && Q.qs[Q.i]; if (!q || Q.res[Q.i]) return;
+  let ok;
+  if (forced != null) ok = forced;
+  else if (q.kind === "short") { ok = normAns(v) && (normAns(v) === normAns(q.answer) || normAns(q.answer).includes(normAns(v)) && normAns(v).length >= Math.max(2, normAns(q.answer).length * 0.6)); if (!ok) { Q.pend = v; openQuiz(); return; } }
+  else ok = String(v) === String(q.answer);
+  Q.res[Q.i] = { ok, my: q.kind === "short" ? (forced != null ? Q.pend : v) : String(v) }; Q.pend = null;
+  const my = ansText(q, Q.res[Q.i].my), td = today();
+  if (Q.mode === "retry") {
+    const w = S.wrongs.find(x => x.id === q.wid);
+    if (w) {
+      w.last_at = new Date().toISOString(); w.my_answer = String(my || "");
+      if (ok) { w.streak = (w.streak || 0) + 1; if (w.streak >= 2) w.status = "done"; else w.due = addD(td, 3); }
+      else { w.streak = 0; w.wrong_count = (w.wrong_count || 0) + 1; w.due = addD(td, 1); }
+      queue("planner_wrongs", w);
+    }
+  } else if (!ok) {
+    const src = Q.src || {};
+    const w = { id: uuid(), user_id: S.user ? S.user.id : null, subject_id: src.subject_id || null, block_id: src.block_id || null, source: src.topic || Q.title || "", kind: q.kind, q: q.q, choices: q.choices || [], answer: String(q.answer), explain: q.explain || "", concept: q.concept || "", my_answer: String(my || ""), wrong_count: 1, streak: 0, status: "open", due: addD(td, 1), last_at: new Date().toISOString(), created_at: new Date().toISOString() };
+    S.wrongs.push(w); queue("planner_wrongs", w); q.wid = w.id;
+  }
+  openQuiz(); paintRecall();
+}
+function quizRunHtml(){
+  const Q = S.quiz, q = Q.qs[Q.i], r = Q.res[Q.i], n = Q.qs.length;
+  const okc = Q.res.filter(x => x && x.ok).length;
+  const kindTxt = { mc: "객관식", ox: "OX", short: "단답" }[q.kind];
+  let body = "";
+  if (q.kind === "mc") body = `<div class="qz-ch">${q.choices.map((c, k) => { const cls = r ? (String(k) === String(q.answer) ? " right" : String(k) === r.my ? " wrong" : " dim") : ""; return `<button class="qz-c${cls}" data-qa="${k}"${r ? " disabled" : ""}><span>${"①②③④⑤"[k]}</span>${esc(c)}</button>`; }).join("")}</div>`;
+  else if (q.kind === "ox") body = `<div class="qz-ox">${["O", "X"].map(o => { const cls = r ? (o === q.answer ? " right" : o === r.my ? " wrong" : " dim") : ""; return `<button class="qz-c${cls}" data-qa="${o}"${r ? " disabled" : ""}>${o === "O" ? "⭕ 맞다" : "❌ 아니다"}</button>`; }).join("")}</div>`;
+  else body = r ? `<div class="qz-sa"><p>내 답: <b class="${r.ok ? "ok" : "no"}">${esc(r.my || "(빈칸)")}</b></p><p>정답: <b>${esc(q.answer)}</b></p></div>`
+    : Q.pend != null ? `<div class="qz-sa"><p>내 답: <b>${esc(Q.pend || "(빈칸)")}</b></p><p>정답: <b>${esc(q.answer)}</b></p><p class="note">표현이 달라도 같은 뜻이면 맞은 걸로 해요.</p><div class="row"><button class="btn" data-qself="0">틀렸어요</button><button class="btn primary" data-qself="1">맞았어요</button></div></div>`
+    : `<form id="qz-short" class="qz-short"><input placeholder="답을 적어요" autocomplete="off" maxlength="80"><button class="btn primary">확인</button></form><button class="lnk" data-qself="skip">모르겠어요 · 정답 보기</button>`;
+  return `<div class="qz">
+    <div class="qz-top"><small>${esc(Q.title)}</small><span class="num">${Q.i + 1} / ${n}</span><button class="ib" data-act="close" aria-label="닫기">×</button></div>
+    <div class="qz-prog">${Q.qs.map((_, k) => `<i class="${Q.res[k] ? (Q.res[k].ok ? "ok" : "no") : k === Q.i ? "cur" : ""}"></i>`).join("")}</div>
+    <div class="qz-meta"><span class="chip">${kindTxt}</span>${q.concept ? `<span class="chip ghost">${esc(q.concept)}</span>` : ""}${Q.mode === "retry" ? `<span class="chip ghost">오답 다시 풀기</span>` : ""}</div>
+    <h3 class="qz-q">${esc(q.q)}</h3>
+    ${body}
+    ${r ? `<div class="qz-ex ${r.ok ? "ok" : "no"}"><b>${r.ok ? "정답이에요 🎉" : Q.mode === "retry" ? "또 틀렸어요 — 내일 다시 나와요" : "틀렸어요 — 오답노트에 넣었어요"}</b>${q.explain ? `<p>${esc(q.explain)}</p>` : ""}</div>
+      <div class="row"><small class="note">${okc}문제 맞힘</small><button class="btn primary" data-act="qz-next">${Q.i + 1 < n ? "다음 ›" : "결과 보기"}</button></div>` : ""}
+  </div>`;
+}
+function quizDoneHtml(){
+  const Q = S.quiz, n = Q.qs.length, ok = Q.res.filter(x => x && x.ok).length, wrong = n - ok;
+  const solved = Q.mode === "retry" ? Q.qs.filter(q => { const w = S.wrongs.find(x => x.id === q.wid); return w && w.status === "done"; }).length : 0;
+  return `<div class="qz">
+    <div class="qz-top"><small>${esc(Q.title)}</small><span></span><button class="ib" data-act="close" aria-label="닫기">×</button></div>
+    <div class="qz-score"><b class="num">${ok}<small>/${n}</small></b><span>${ok === n ? "완벽해요! 🔥" : ok / n >= 0.7 ? "잘했어요 🙂" : "괜찮아요, 오답노트로 다시 잡아요 💪"}</span></div>
+    <div class="qz-sum">${Q.qs.map((q, k) => `<div class="${Q.res[k] && Q.res[k].ok ? "ok" : "no"}"><span>${Q.res[k] && Q.res[k].ok ? "✓" : "✗"}</span><p>${esc(q.q)}<small>정답: ${esc(ansText(q, q.answer))}</small></p></div>`).join("")}</div>
+    <p class="note">${Q.mode === "retry" ? `2번 연속 맞혀 해결한 오답 ${solved}개 · 남은 오답 ${S.wrongs.filter(w => w.status === "open").length}개` : wrong ? `틀린 ${wrong}문제는 오답노트에 넣었어요. 내일 다시 풀어요.` : "틀린 문제가 없어요."}</p>
+    <div class="row"><button class="btn" data-act="qz-notes">📝 오답노트</button>${Q.mode === "new" && Q.src ? `<button class="btn" data-act="qz-again">다른 문제로 다시</button>` : ""}<button class="btn primary" data-act="close">닫기</button></div>
+  </div>`;
+}
+function quizPickHtml(){
+  const Q = S.quiz || {}, src = quizSources(), open = S.wrongs.filter(w => w.status === "open"), due = open.filter(w => w.due <= today()).length;
+  return `<h2>✦ AI 퀴즈</h2>
+    <p class="note">블럭 메모와 <b>손글씨 필기</b>를 AI가 읽고 복습 퀴즈를 내요. 틀린 문제는 오답노트에 쌓이고, 2번 연속 맞히면 해결돼요.</p>
+    ${Q.err ? `<p class="qz-err">${esc(Q.err)}</p>` : ""}
+    <button class="qz-notes-b" data-act="qz-notes"><b>📝 오답노트</b><span>${open.length ? `남은 오답 ${open.length}개${due ? ` · 오늘 다시 풀 것 ${due}개` : ""}` : "아직 비어 있어요"}</span><em>›</em></button>
+    <div class="qz-cnt"><span>문제 수</span>${[5, 10].map(n => `<button class="chip${(S.qzN || 5) === n ? " on" : ""}" data-qzn="${n}">${n}문제</button>`).join("")}</div>
+    <h4>${S.day === today() ? "오늘" : `${md(S.day)}`} 공부한 것으로</h4>
+    <div class="qz-src">${src.length ? src.map(x => `<button data-qzsrc="${x.kind}" data-i="${x.i ?? ""}">${x.sj && S.subjects.find(y => y.id === x.sj) ? `<i class="sjdot" style="--g:${esc(S.subjects.find(y => y.id === x.sj).color)}"></i>` : ""}<b>${esc(x.title)}</b><small>${esc(x.sub)}</small><em>퀴즈 만들기 ›</em></button>`).join("") : `<p class="note">블럭에 메모를 적거나 펜슬로 필기하면 여기서 고를 수 있어요.</p>`}</div>
+    <h4>직접 붙여넣기</h4>
+    <form id="qz-text" class="qz-text"><textarea rows="4" maxlength="6000" placeholder="교재·강의 노트 내용을 붙여넣어요"></textarea><div class="row">${S.subjects.length ? `<select id="qz-sj"><option value="">과목 없음</option>${S.subjects.filter(x => x.active !== false).map(x => `<option value="${x.id}">● ${esc(x.name)}</option>`).join("")}</select>` : "<span></span>"}<button class="btn ai">✦ 퀴즈 만들기</button></div></form>`;
+}
+function quizNotesHtml(){
+  const f = (S.quiz && S.quiz.f) || "open", td = today();
+  const list = S.wrongs.filter(w => w.status === f).sort((a, b) => f === "open" ? (a.due < b.due ? -1 : a.due > b.due ? 1 : b.wrong_count - a.wrong_count) : (a.updated_at || "") < (b.updated_at || "") ? 1 : -1);
+  const open = S.wrongs.filter(w => w.status === "open"), due = open.filter(w => w.due <= td).length;
+  return `<div class="qz-nh"><button class="ib" data-act="qz-back" aria-label="뒤로">‹</button><h2>📝 오답노트</h2><button class="ib" data-act="close" aria-label="닫기">×</button></div>
+    <div class="qz-tabs"><button class="chip${f === "open" ? " on" : ""}" data-qzf="open">남은 오답 ${open.length}</button><button class="chip${f === "done" ? " on" : ""}" data-qzf="done">해결 ${S.wrongs.filter(w => w.status === "done").length}</button>
+      ${open.length ? `<button class="btn ai" data-act="qz-retry">다시 풀기${due ? ` (오늘 ${due})` : ""}</button>` : ""}</div>
+    <div class="wn-list">${list.length ? list.map(w => { const sj = w.subject_id && S.subjects.find(x => x.id === w.subject_id); return `<div class="wn" style="--g:${sj ? esc(sj.color) : "var(--line2)"}">
+      <div class="wn-h">${sj ? `<span class="chip" style="color:${esc(sj.color)}">● ${esc(sj.name)}</span>` : ""}${w.concept ? `<span class="chip ghost">${esc(w.concept)}</span>` : ""}<small>${esc(w.source)}</small><button class="x" data-wdel="${w.id}" aria-label="삭제">×</button></div>
+      <p class="wn-q">${esc(w.q)}</p>
+      ${w.kind === "mc" ? `<ol class="wn-c">${(w.choices || []).map((c, k) => `<li class="${String(k) === String(w.answer) ? "right" : c === w.my_answer ? "wrong" : ""}">${esc(c)}</li>`).join("")}</ol>` : ""}
+      <p class="wn-a">${w.kind !== "mc" ? `정답 <b>${esc(w.answer)}</b> · ` : ""}내 답 <s>${esc(w.my_answer || "(모름)")}</s></p>
+      ${w.explain ? `<p class="wn-e">💡 ${esc(w.explain)}</p>` : ""}
+      <div class="wn-f"><small>틀린 횟수 ${w.wrong_count} · 연속 정답 ${w.streak || 0}/2${w.status === "open" ? ` · 다음 ${w.due <= td ? "<b>오늘</b>" : md(w.due)}` : ""}</small>${w.status === "open" ? `<button class="chip" data-wdone="${w.id}">✓ 외웠어요</button>` : `<button class="chip" data-wopen="${w.id}">다시 넣기</button>`}</div>
+    </div>`; }).join("") : `<p class="note center">${f === "open" ? "남은 오답이 없어요 👏" : "아직 해결한 오답이 없어요"}</p>`}</div>`;
+}
+function openQuiz(){
+  const Q = S.quiz || (S.quiz = { st: "pick" });
+  S.modal = "quiz";
+  const html = Q.st === "busy" ? `<div class="qz-busy"><span class="spin"></span><b>노트를 읽고 문제를 만드는 중…</b><small>${esc((Q.src && Q.src.topic) || "")} · 손글씨가 많으면 20~40초쯤 걸려요</small></div>`
+    : Q.st === "run" ? (Q.i >= Q.qs.length ? quizDoneHtml() : quizRunHtml())
+    : Q.st === "notes" ? quizNotesHtml() : quizPickHtml();
+  openModal(html); $(".mbox").classList.add("wz", "qzbox");
+  const f = $("#qz-short input"); if (f) f.focus();
+}
+function wrongDueHtml(){
+  const open = S.wrongs.filter(w => w.status === "open"); if (!open.length) return "";
+  const due = open.filter(w => w.due <= today()).length;
+  return `<button class="wn-due${due ? " has" : ""}" data-act="${due ? "qz-retry" : "qz-notes"}">📝 ${due ? `다시 풀 오답 <b>${due}</b>개` : `오답노트 ${open.length}개 · 오늘은 없어요`}<em>›</em></button>`;
+}
+function wrongWeek(mon){
+  const sun = addD(mon, 6), inW = t => t && t.slice(0, 10) >= mon && t.slice(0, 10) <= sun;
+  const added = S.wrongs.filter(w => inW(w.created_at)).length, solved = S.wrongs.filter(w => w.status === "done" && inW(w.updated_at || w.last_at)).length;
+  const open = S.wrongs.filter(w => w.status === "open"), cc = {};
+  open.forEach(w => { if (w.concept) cc[w.concept] = (cc[w.concept] || 0) + (w.wrong_count || 1); });
+  return { added, solved, open: open.length, concepts: Object.entries(cc).sort((a, b) => b[1] - a[1]).slice(0, 5).map(([k, v]) => `${k}(${v})`) };
+}
+function wrongWeekHtml(mon){
+  const w = wrongWeek(mon); if (!w.added && !w.solved && !w.open) return "";
+  return `<p class="note">📝 오답 새로 ${w.added} · 해결 ${w.solved} · 남음 ${w.open}${w.concepts.length ? ` · 자주 틀림: ${esc(w.concepts.slice(0, 3).join(", "))}` : ""}</p>`;
+}
+
 // ---------- 이벤트 ----------
 const app = document.getElementById("app");
 document.addEventListener("input", e => {
@@ -1856,6 +2056,11 @@ document.addEventListener("submit", async e => {
     btn.disabled = false; if (error) toast("로그인 실패: " + error.message);
     return;
   }
+  if (e.target.id === "qz-short") { answerQuiz(e.target.querySelector("input").value.trim()); return; }
+  if (e.target.id === "qz-text") {
+    const v = e.target.querySelector("textarea").value.trim(); if (v.length < 30) { toast("30자 이상 붙여넣어 주세요"); return; }
+    makeQuiz({ kind: "text", text: v, sj: ($("#qz-sj") || {}).value || null }, S.qzN || 5); return;
+  }
   if (e.target.id === "rc-add") {
     const inp = e.target.querySelector("input"), v = inp.value.trim(); if (!v) return;
     const sjs = $("#rc-sj");
@@ -1896,6 +2101,13 @@ document.addEventListener("click", e => {
   if (A.tag) { const row = ensureBlock(S.day, Number(A.i)); row.tag = A.tag; queue("planner_blocks", row); paintBlocks(); return; }
   if (A.st) { setStatus(Number(A.i), A.st); return; }
   if (A.tmr) { timerClick(A); return; }
+  if (A.qa != null && S.quiz) { answerQuiz(A.qa); return; }
+  if (A.qself != null && S.quiz) { if (A.qself === "skip") { S.quiz.pend = ""; answerQuiz("", false); } else answerQuiz(S.quiz.pend, A.qself === "1"); return; }
+  if (A.qzn) { S.qzN = Number(A.qzn); openQuiz(); return; }
+  if (A.qzsrc) { makeQuiz({ kind: A.qzsrc, i: A.i === "" ? null : Number(A.i) }, S.qzN || 5); return; }
+  if (A.qzf) { S.quiz.f = A.qzf; openQuiz(); return; }
+  if (A.wdel) { const w = S.wrongs.find(x => x.id === A.wdel); if (w && confirm("이 오답을 지울까요?")) delWrong(w.id).then(() => { openQuiz(); paintRecall(); }); return; }
+  if (A.wdone || A.wopen) { const w = S.wrongs.find(x => x.id === (A.wdone || A.wopen)); if (!w) return; w.status = A.wdone ? "done" : "open"; if (A.wopen) { w.streak = 0; w.due = today(); } queue("planner_wrongs", w); openQuiz(); paintRecall(); return; }
   if (A.rate) {
     if (A.rate === "skip") { S.rate = null; paintRate(); return; }
     setRate(A.id, A.s, Number(A.rate)); return;
@@ -1981,6 +2193,13 @@ document.addEventListener("click", e => {
     case "brk-x": S.brk = null; refreshHud(); paintFocus(); tick(true); break;
     case "routines": S.modal = "routines"; openModal(routinesHtml()); break;
     case "subjects": S.modal = "subjects"; openModal(subjectsHtml()); break;
+    case "quiz": if (!S.quiz || S.quiz.st === "notes" || (S.quiz.st === "run" && S.quiz.i >= S.quiz.qs.length)) S.quiz = { st: "pick" }; openQuiz(); break;
+    case "quiz-blk": { const i = Number(A.i); S.quiz = { st: "pick" }; makeQuiz({ kind: "blk", i }, S.qzN || 5); break; }
+    case "qz-next": S.quiz.i++; openQuiz(); break;
+    case "qz-notes": S.quiz = { st: "notes", f: "open", back: S.quiz && S.quiz.st !== "notes" ? S.quiz : null }; openQuiz(); break;
+    case "qz-back": S.quiz = S.quiz && S.quiz.back && S.quiz.back.st === "run" && S.quiz.back.i < S.quiz.back.qs.length ? S.quiz.back : { st: "pick" }; openQuiz(); break;
+    case "qz-retry": startRetry(); break;
+    case "qz-again": { const src = S.quiz.src; makeQuiz(src.kind === "text" ? src : { kind: src.kind, i: src.i, text: src.text, sj: src.sj }, S.quiz.count || 5); break; }
     case "recall": {
       const b = (S.blocks[S.day] || [])[Number(A.i)]; if (!b || !b.keyword.trim()) break;
       const r = recallOf(b);
@@ -2052,8 +2271,8 @@ function seedVisible(){
 // ---------- 시작 ----------
 async function start(){
   S.ready = true;
-  if (S.local) { S.user = null; await Promise.all([loadGoals(), loadRoutines(), loadSubjects(), loadRecalls()]); route(); return; }
-  await Promise.all([loadGoals().catch(() => {}), loadRoutines().catch(() => {}), loadSubjects().catch(() => {}), loadRecalls().catch(() => {}), flush()]);
+  if (S.local) { S.user = null; await Promise.all([loadGoals(), loadRoutines(), loadSubjects(), loadRecalls(), loadWrongs()]); route(); return; }
+  await Promise.all([loadGoals().catch(() => {}), loadRoutines().catch(() => {}), loadSubjects().catch(() => {}), loadRecalls().catch(() => {}), loadWrongs().catch(() => {}), flush()]);
   subscribe();
   route();
 }

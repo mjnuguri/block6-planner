@@ -334,3 +334,41 @@ end $$;
 -- ---------- 순공 시간 · 딴짓 기록 ----------
 -- distractions: [{ "s": 시작, "e": 끝(딴짓 중이면 null), "k": 이유 }] — 타이머 시간에서 빼면 순공 시간
 alter table public.planner_blocks add column if not exists distractions jsonb not null default '[]'::jsonb;
+
+-- ---------- AI 퀴즈 · 오답노트 ----------
+-- 퀴즈에서 틀린 문제만 남겨요. 다시 풀어 2번 연속 맞히면 해결(done).
+create table if not exists public.planner_wrongs (
+  id          uuid primary key default gen_random_uuid(),
+  user_id     uuid not null default auth.uid() references auth.users(id) on delete cascade,
+  subject_id  uuid references public.planner_subjects(id) on delete set null,
+  block_id    uuid,
+  source      text not null default '',              -- 어디서 나온 문제인지 (블럭 키워드 등)
+  kind        text not null default 'mc' check (kind in ('mc','ox','short')),
+  q           text not null default '',
+  choices     jsonb not null default '[]'::jsonb,
+  answer      text not null default '',
+  explain     text not null default '',
+  concept     text not null default '',
+  my_answer   text not null default '',
+  wrong_count int  not null default 1,
+  streak      int  not null default 0,
+  status      text not null default 'open' check (status in ('open','done')),
+  due         date not null default current_date + 1,
+  last_at     timestamptz,
+  created_at  timestamptz not null default now(),
+  updated_at  timestamptz not null default now()
+);
+create index if not exists planner_wrongs_open on public.planner_wrongs(user_id, status, due);
+drop trigger if exists trg_planner_wrongs_touch on public.planner_wrongs;
+create trigger trg_planner_wrongs_touch before update on public.planner_wrongs for each row execute function public.touch_updated_at();
+
+do $$
+begin
+  alter table public.planner_wrongs enable row level security;
+  drop policy if exists "own rows" on public.planner_wrongs;
+  create policy "own rows" on public.planner_wrongs for all to authenticated using (auth.uid() = user_id) with check (auth.uid() = user_id);
+  grant select, insert, update, delete on public.planner_wrongs to authenticated;
+  if not exists (select 1 from pg_publication_tables where pubname = 'supabase_realtime' and schemaname = 'public' and tablename = 'planner_wrongs') then
+    alter publication supabase_realtime add table public.planner_wrongs;
+  end if;
+end $$;

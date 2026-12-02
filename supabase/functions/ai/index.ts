@@ -128,6 +128,7 @@ Deno.serve(async (req) => {
   if (mode === "market_brief") return marketBrief(key, body);
   if (mode === "planner_coach") return plannerCoach(key, body);
   if (mode === "planner_week") return plannerWeek(key, body);
+  if (mode === "planner_quiz") return plannerQuiz(key, body);
 
   // 모의면접: tier "fast"면 Flash, 아니면(기본 "deep") GLM-5.3
   const deep = mode === "report" || (mode === "mock_interview" && body.tier !== "fast");
@@ -801,6 +802,42 @@ JSON 하나만 출력:
   return json({ result: { blocks, overflow: (Array.isArray(result.overflow) ? result.overflow : []).slice(0, 10).map((x: unknown) => clip(x, 60)), tip: clip(result.tip, 300) } });
 }
 
+// Inkday AI 퀴즈: 공부 노트(손글씨 이미지 + 텍스트)로 복습 퀴즈를 만들어요
+// deno-lint-ignore no-explicit-any
+async function plannerQuiz(key: string, body: any) {
+  const text = clip(body.text, 6000).trim();
+  const images = (Array.isArray(body.images) ? body.images : []).filter((u: unknown) => typeof u === "string" && /^data:image\/(jpeg|png);base64,/.test(u as string) && (u as string).length < 4_000_000).slice(0, 3) as string[];
+  if (!text && !images.length) return json({ error: "퀴즈로 만들 노트 내용이 없어요" }, 400);
+  const n = Math.max(3, Math.min(10, Number(body.count) || 5));
+  const prompt = `너는 공부 플래너의 복습 퀴즈 출제자야. 아래 공부 노트${images.length ? "(손글씨 필기 이미지 포함)" : ""}를 보고 핵심 개념을 확인하는 퀴즈 ${n}문제를 만들어.
+규칙:
+- 노트에 있는 내용만으로 출제해. 노트에 없는 사실을 지어내지 마. 손글씨가 안 읽히는 부분은 건너뛰어.
+- 단순 단어 맞히기보다 개념의 의미·차이·적용을 묻는 문제를 섞어. 난이도는 시험 대비 수준.
+- 유형을 섞어: 객관식 "mc"(보기 4개, 오답 보기도 그럴듯하게), OX "ox", 단답 "short"(답이 한두 단어·짧은 구).
+- answer: mc는 정답 보기의 번호(0~3 숫자), ox는 "O" 또는 "X", short는 정답 문자열.
+- explain: 왜 그게 답인지 1~2문장, 친절한 해요체로 (노트 내용 근거). concept: 묻는 개념 이름(15자 이내).
+- 한국어로. 노트가 영어 등 다른 언어면 용어는 원어를 살려도 돼.
+- 노트가 너무 짧거나 읽을 수 없어 문제를 못 만들면 questions를 빈 배열로 하고 reason에 이유를 적어.
+[과목] ${clip(body.subject, 40) || "미정"}
+[주제] ${clip(body.topic, 80) || "미정"}
+${text ? `[노트 텍스트]\n${text}` : "[노트 텍스트] 없음 (이미지만)"}
+JSON 하나만 출력:
+{"title":"퀴즈 제목(20자 이내)","questions":[{"kind":"mc","q":"","choices":["","","",""],"answer":0,"explain":"","concept":""}],"reason":""}`;
+  const content = images.length ? [...images.map((url) => ({ type: "image_url", image_url: { url } })), { type: "text", text: prompt }] : prompt;
+  const { result, error, status } = await askJson(key, images.length ? (Deno.env.get("ZAI_MODEL_VISION") || FLASH()) : FLASH(), content, 8000);
+  if (!result) return json({ error: "퀴즈를 만들지 못했어요. 잠시 뒤 다시 시도해 주세요.", status, detail: error }, 502);
+  // deno-lint-ignore no-explicit-any
+  const qs = (Array.isArray(result.questions) ? result.questions : []).map((x: any) => {
+    const kind = ["mc", "ox", "short"].includes(x?.kind) ? x.kind : Array.isArray(x?.choices) && x.choices.length >= 2 ? "mc" : "short";
+    const choices = kind === "mc" ? (Array.isArray(x.choices) ? x.choices : []).slice(0, 5).map((c: unknown) => clip(c, 120)) : [];
+    let answer = String(x?.answer ?? "").trim();
+    if (kind === "mc") { const i = Number(answer); answer = String(Number.isInteger(i) && i >= 0 && i < choices.length ? i : Math.max(0, choices.findIndex((c: string) => c === answer))); }
+    if (kind === "ox") answer = /^(o|true|맞|참)/i.test(answer) ? "O" : "X";
+    return { kind, q: clip(x?.q, 300), choices, answer: clip(answer, 120), explain: clip(x?.explain, 300), concept: clip(x?.concept, 30) };
+  }).filter((x: { q: string; kind: string; choices: string[]; answer: string }) => x.q && x.answer !== "" && (x.kind !== "mc" || x.choices.length >= 2)).slice(0, n);
+  return json({ result: { title: clip(result.title, 40), questions: qs, reason: clip(result.reason, 200) } });
+}
+
 // Inkday AI 주간 회고: 한 주의 블럭·회고·집중 시간을 보고 패턴과 다음 주 제안을 만들어요
 // deno-lint-ignore no-explicit-any
 async function plannerWeek(key: string, body: any) {
@@ -817,7 +854,7 @@ async function plannerWeek(key: string, body: any) {
   });
   // deno-lint-ignore no-explicit-any
   const goals = (Array.isArray(body.goals) ? body.goals : []).slice(0, 12).map((g: any) => `- ${clip(g.title, 60)}: 목표 ${Number(g.target) || 0}블럭 · 배정 ${Number(g.used) || 0} · 완료 ${Number(g.done) || 0}`);
-  const st = body.stats || {}, net = body.net || null, rc = body.recall || null, fo = body.focus || null;
+  const st = body.stats || {}, net = body.net || null, rc = body.recall || null, fo = body.focus || null, wr = body.wrongs || null;
   const prompt = `너는 "Block 6" 플래너(하루를 6개의 큰 행동 블럭으로 나눔)의 주간 회고 코치야. 아래 한 주 기록을 보고 PDCA 관점에서 회고를 써.
 규칙:
 - 기록에 있는 사실만 근거로 써. 숫자·요일·블럭 이름을 구체적으로 짚어 (예: "오후 블럭 완료율이 30%로 가장 낮아요").
@@ -828,7 +865,7 @@ async function plannerWeek(key: string, body: any) {
 [주간 요약] ${clip(body.week, 10)} 주 · 블럭 완료 ${Number(st.done) || 0}/${Number(st.planned) || 0} · 코어 ${Number(st.coreDone) || 0}/${Number(st.core) || 0} · 내일로 미룸 ${Number(st.moved) || 0} · 집중 ${Number(st.focusMin) || 0}분(계획 ${Number(st.planMin) || 0}분)
 [시간대별] 오전 ${clip(st.am, 30)} · 오후 ${clip(st.pm, 30)} · 저녁 ${clip(st.ev, 30)}
 ${net && net.seatMin ? `[순공] 순공 ${Number(net.netMin) || 0}분 · 앉은 시간 ${Number(net.seatMin) || 0}분 · 순공률 ${net.netRate ?? "?"}% · 딴짓 ${Number(net.distractions) || 0}회 ${Number(net.distractMin) || 0}분${Array.isArray(net.reasons) && net.reasons.length ? ` (${net.reasons.slice(0, 4).map((x: unknown) => clip(x, 30)).join(", ")})` : ""}
-` : ""}${fo && fo.rated ? `[집중 자가평가 1~5] 평균 ${Number(fo.avg) || "?"} (${Number(fo.rated) || 0}세션) · 오전 ${fo.am ?? "-"} · 오후 ${fo.pm ?? "-"} · 저녁 ${fo.ev ?? "-"}${Array.isArray(fo.subjects) && fo.subjects.length ? ` · 과목별 ${fo.subjects.slice(0, 6).map((x: unknown) => clip(x, 24)).join(", ")}` : ""}\n` : ""}${rc && (rc.reviews || rc.added) ? `[간격 복습] 복습 ${Number(rc.reviews) || 0}회 · 기억남 ${Number(rc.good) || 0} · 흐릿 ${Number(rc.hard) || 0} · 까먹음 ${Number(rc.again) || 0} · 새로 등록 ${Number(rc.added) || 0} · 대기 ${Number(rc.waiting) || 0}
+` : ""}${fo && fo.rated ? `[집중 자가평가 1~5] 평균 ${Number(fo.avg) || "?"} (${Number(fo.rated) || 0}세션) · 오전 ${fo.am ?? "-"} · 오후 ${fo.pm ?? "-"} · 저녁 ${fo.ev ?? "-"}${Array.isArray(fo.subjects) && fo.subjects.length ? ` · 과목별 ${fo.subjects.slice(0, 6).map((x: unknown) => clip(x, 24)).join(", ")}` : ""}\n` : ""}${wr && (wr.added || wr.solved || wr.open) ? `[AI 퀴즈 오답노트] 이번 주 새 오답 ${Number(wr.added) || 0} · 해결 ${Number(wr.solved) || 0} · 남은 오답 ${Number(wr.open) || 0}${Array.isArray(wr.concepts) && wr.concepts.length ? ` · 자주 틀린 개념 ${wr.concepts.slice(0, 5).map((x: unknown) => clip(x, 30)).join(", ")}` : ""}\n` : ""}${rc && (rc.reviews || rc.added) ? `[간격 복습] 복습 ${Number(rc.reviews) || 0}회 · 기억남 ${Number(rc.good) || 0} · 흐릿 ${Number(rc.hard) || 0} · 까먹음 ${Number(rc.again) || 0} · 새로 등록 ${Number(rc.added) || 0} · 대기 ${Number(rc.waiting) || 0}
 ` : ""}[주간 목표]
 ${goals.join("\n") || "없음"}
 [날짜별 기록]
