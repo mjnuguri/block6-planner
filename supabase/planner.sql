@@ -92,3 +92,50 @@ begin
     end if;
   end loop;
 end $$;
+
+-- ---------- 필기 병합 (두 기기가 동시에 써도 획이 사라지지 않게) ----------
+-- 기기는 필기 전체를 덮어쓰지 않고 "추가한 획 / 지운 획 id"만 보내요. 서버가 지금 값에 합쳐요.
+create or replace function public.planner_ink_merge(cur jsonb, p_add jsonb, p_del text[], p_ar numeric)
+returns jsonb language sql immutable as $$
+  with base as (
+    select s, ord from jsonb_array_elements(coalesce(cur -> 'strokes', '[]'::jsonb)) with ordinality as t(s, ord)
+  ), kept as (
+    select s, ord from base where not ((s ->> 'id') = any (coalesce(p_del, '{}')))
+    union all
+    select a, 1000000 + ord from jsonb_array_elements(coalesce(p_add, '[]'::jsonb)) with ordinality as u(a, ord)
+    where not ((a ->> 'id') = any (coalesce(p_del, '{}')))
+      and not exists (select 1 from base b where b.s ->> 'id' = a ->> 'id')
+  )
+  select jsonb_build_object('v', 1, 'ar', coalesce((cur ->> 'ar')::numeric, p_ar),
+    'strokes', coalesce((select jsonb_agg(s order by ord) from kept), '[]'::jsonb))
+$$;
+
+create or replace function public.planner_block_ink(p_id uuid, p_day date, p_slot int, p_add jsonb, p_del text[], p_ar numeric)
+returns timestamptz language plpgsql security invoker set search_path = public as $$
+declare t timestamptz;
+begin
+  insert into public.planner_blocks (id, user_id, day, slot) values (p_id, auth.uid(), p_day, p_slot) on conflict (id) do nothing;
+  update public.planner_blocks set ink = public.planner_ink_merge(ink, p_add, p_del, p_ar)
+   where id = p_id and user_id = auth.uid() returning updated_at into t;
+  return t;
+end $$;
+
+create or replace function public.planner_day_ink(p_day date, p_field text, p_add jsonb, p_del text[], p_ar numeric)
+returns timestamptz language plpgsql security invoker set search_path = public as $$
+declare t timestamptz;
+begin
+  insert into public.planner_days (user_id, day) values (auth.uid(), p_day) on conflict (user_id, day) do nothing;
+  if p_field = 'note_ink' then
+    update public.planner_days set note_ink = public.planner_ink_merge(note_ink, p_add, p_del, p_ar)
+     where user_id = auth.uid() and day = p_day returning updated_at into t;
+  else
+    update public.planner_days set ink = public.planner_ink_merge(ink, p_add, p_del, p_ar)
+     where user_id = auth.uid() and day = p_day returning updated_at into t;
+  end if;
+  return t;
+end $$;
+
+revoke all on function public.planner_block_ink(uuid, date, int, jsonb, text[], numeric) from public, anon;
+revoke all on function public.planner_day_ink(date, text, jsonb, text[], numeric) from public, anon;
+grant execute on function public.planner_block_ink(uuid, date, int, jsonb, text[], numeric) to authenticated;
+grant execute on function public.planner_day_ink(date, text, jsonb, text[], numeric) to authenticated;

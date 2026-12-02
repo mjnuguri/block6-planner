@@ -30,6 +30,25 @@ export const Ink = {
 
 export function emptyDoc(ar) { return { v: 1, ar, strokes: [] }; }
 
+// 점 줄이기 (Ramer–Douglas–Peucker). 모양·필압은 그대로, 저장 크기는 1/3~1/5
+export function simplify(p, ar, eps = 0.0011){
+  if (p.length < 4) return p;
+  const X = q => q[0], Y = q => q[1] / ar, P = q => (q[2] ?? 0.5) * 0.012;
+  const keep = new Uint8Array(p.length); keep[0] = keep[p.length - 1] = 1;
+  const st = [[0, p.length - 1]];
+  while (st.length) {
+    const [a, b] = st.pop(); let md = 0, mi = -1;
+    const ax = X(p[a]), ay = Y(p[a]), ap = P(p[a]), dx = X(p[b]) - ax, dy = Y(p[b]) - ay, dp = P(p[b]) - ap, L = dx * dx + dy * dy + dp * dp;
+    for (let i = a + 1; i < b; i++) {
+      let t = L ? ((X(p[i]) - ax) * dx + (Y(p[i]) - ay) * dy + (P(p[i]) - ap) * dp) / L : 0; t = Math.max(0, Math.min(1, t));
+      const d = Math.hypot(X(p[i]) - ax - t * dx, Y(p[i]) - ay - t * dy, P(p[i]) - ap - t * dp);
+      if (d > md) { md = d; mi = i; }
+    }
+    if (md > eps && mi > 0) { keep[mi] = 1; st.push([a, mi], [mi, b]); }
+  }
+  return p.filter((_, i) => keep[i]);
+}
+
 // 획 하나 → SVG path
 function pathOf(s, ar) {
   const H = R / ar;
@@ -60,6 +79,7 @@ export function attach(el, { key, doc, ar, onChange }) {
   const H = () => Ink.hist.get(key);
 
   const draw = () => {
+    el.classList.toggle("has-ink", D.strokes.length > 0);
     svg.innerHTML = D.strokes.map(s => `<path data-id="${s.id}" class="${s.t === "hl" ? "hl" : "pen"} c-${s.c}" d="${pathOf(s, ar)}"/>`).join("");
   };
   draw();
@@ -124,6 +144,7 @@ export function attach(el, { key, doc, ar, onChange }) {
     if (!cur) return;
     const s = cur; cur = null; curPath = null;
     if (s.p.length === 1) s.p.push([r4(s.p[0][0] + 0.001), s.p[0][1], s.p[0][2]]);   // 점 찍기
+    else s.p = simplify(s.p, ar);
     D.strokes.push(s); draw(); commit({ type: "add", strokes: [s] });
   };
 

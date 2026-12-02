@@ -1,5 +1,5 @@
 // Inkday — 하루 6블럭 하이브리드 플래너 (아이폰·아이패드·맥 실시간 동기화)
-import { Ink, attach } from "./ink.js?v=3";
+import { Ink, attach } from "./ink.js?v=4";
 
 const CFG = window.MONEYBOOK_CONFIG || {};
 const sb = CFG.supabaseUrl && window.supabase ? window.supabase.createClient(CFG.supabaseUrl, CFG.supabaseAnonKey, { auth: { persistSession: true, autoRefreshToken: true } }) : null;
@@ -76,6 +76,64 @@ function ingest(table, row){
   else if (table === "planner_goals") { const i = S.goals.findIndex(g => g.id === row.id); if (i >= 0) S.goals[i] = row; else S.goals.push(row); }
 }
 
+// ---------- 동기화 모델 ----------
+// BASE: 서버에 있다고 알고 있는 마지막 상태. 보낼 때는 BASE와 달라진 칸(필드)만 보내고,
+// 필기는 '추가한 획 / 지운 획 id'만 보내 서버에서 합쳐요(planner_block_ink / planner_day_ink).
+// 다른 기기 변경이 오면 3-way 병합: 내가 안 바꾼 칸은 서버 값, 내가 바꾼 칸은 내 값, 필기는 획 단위로 합침.
+const DATA_F = {
+  planner_blocks: ["slot", "keyword", "detail", "time_hint", "tag", "status", "goal_id", "check_note", "act_note", "moved_to"],
+  planner_days: ["focus", "inbox", "note_text", "review", "mood"],
+  planner_goals: ["level", "period", "parent_id", "title", "color", "target", "done", "sort"],
+};
+const INK_F = { planner_blocks: ["ink"], planner_days: ["ink", "note_ink"], planner_goals: [] };
+const BASE = {};
+const kOf = (table, row) => `${table}|${table === "planner_days" ? row.day : row.id}`;
+const clone = o => o === undefined ? undefined : JSON.parse(JSON.stringify(o));
+const same = (a, b) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
+const strokesOf = d => d && Array.isArray(d.strokes) ? d.strokes : [];
+function inkDiff(base, cur){
+  const b = new Set(strokesOf(base).map(s => s.id)), c = new Set(strokesOf(cur).map(s => s.id));
+  return { add: strokesOf(cur).filter(s => !b.has(s.id)), del: [...b].filter(id => !c.has(id)) };
+}
+function inkApply(doc, add, del, ar){
+  const d = new Set(del), out = strokesOf(doc).filter(s => !d.has(s.id)), ids = new Set(out.map(s => s.id));
+  add.forEach(s => { if (!ids.has(s.id) && !d.has(s.id)) out.push(s); });
+  return { v: 1, ar: (doc && doc.ar) || ar, strokes: out };
+}
+function rebase(table, remote, local, base){
+  const out = clone(remote);
+  DATA_F[table].forEach(f => { if (!same(local[f], base ? base[f] : undefined)) out[f] = clone(local[f]); });
+  INK_F[table].forEach(f => { const { add, del } = inkDiff(base && base[f], local[f]); if (add.length || del.length) out[f] = inkApply(remote[f], add, del, (local[f] || {}).ar); });
+  return out;
+}
+// 아직 서버에 없던 새 행은 '기본값'을 기준으로 비교 → 비어 있는 칸이 남의 내용을 덮어쓰지 않아요
+function baseOf(table, e, row){
+  if (e && e.base) return e.base;
+  if (table === "planner_blocks") return { ...blankBlock(row.day, row.slot), id: row.id, ink: {} };
+  if (table === "planner_days") return blankDay(row.day);
+  return null;
+}
+function localOf(table, k, fallback){
+  const [, id] = k.split("|");
+  if (table === "planner_days") return S.days[id] || fallback;
+  if (table === "planner_goals") return S.goals.find(g => g.id === id) || fallback;
+  for (const a of Object.values(S.blocks)) for (const b of a) if (b && b.id === id) return b;
+  return fallback;
+}
+// 서버에서 온 행 받아들이기 (불러오기 · 실시간 공통)
+function ingestServer(table, r){
+  const k = kOf(table, r), base = BASE[k];
+  if (base && base.updated_at && r.updated_at && r.updated_at < base.updated_at) return false;   // 늦게 도착한 옛 값
+  const e = OB[k];
+  const local = e ? localOf(table, k, e.row) : null;
+  BASE[k] = clone(r);
+  if (e) { const merged = rebase(table, r, local, baseOf(table, e, local)); Object.assign(local, merged); ingest(table, local); e.base = BASE[k]; schedule(); }
+  else if (table === "planner_blocks") { const cur = localOf(table, k, null); if (cur) { Object.keys(cur).forEach(f => delete cur[f]); Object.assign(cur, clone(r)); ingest(table, cur); } else ingest(table, clone(r)); }
+  else if (table === "planner_days" && S.days[r.day]) { Object.assign(S.days[r.day], clone(r)); }
+  else ingest(table, clone(r));
+  return true;
+}
+
 // 이 기기에서만 쓰는 모드 (로그인 없이)
 const LOCAL = {
   db: () => LS.get("b6:local", { blocks: {}, days: {}, goals: {} }),
@@ -99,8 +157,10 @@ async function loadMonth(ym){
     sb.from("planner_days").select("*").gte("day", from).lte("day", to),
   ]);
   if (b.error || d.error) { S.months.delete(ym); throw new Error((b.error || d.error).message); }
-  b.data.forEach(r => { if (!pending("planner_blocks", r.id)) ingest("planner_blocks", r); });
-  d.data.forEach(r => { if (!pending("planner_days", r.day)) ingest("planner_days", r); });
+  b.data.forEach(r => ingestServer("planner_blocks", r));
+  d.data.forEach(r => ingestServer("planner_days", r));
+  // 아직 서버에 없는(보내는 중인) 이 달의 행도 화면에 보여요
+  Object.entries(OB).forEach(([k, e]) => { if (e.table !== "planner_goals" && e.row.day >= from && e.row.day <= to && !localOf(e.table, k, null)) ingest(e.table, e.row); });
 }
 async function loadAround(day){
   const mon = monday(day), sun = addD(mon, 6);
@@ -110,20 +170,24 @@ async function loadAround(day){
 async function loadGoals(){
   if (S.local) { S.goals = Object.values(LOCAL.db().goals); return; }
   const { data, error } = await sb.from("planner_goals").select("*").order("sort").order("created_at");
-  if (!error) S.goals = data;
+  if (error) return;
+  const ids = new Set(data.map(g => g.id));
+  S.goals = S.goals.filter(g => ids.has(g.id) || OB[kOf("planner_goals", g)]);   // 다른 기기에서 지운 목표 정리
+  data.forEach(r => ingestServer("planner_goals", r));
+  Object.entries(OB).forEach(([k, e]) => { if (e.table === "planner_goals" && !S.goals.find(g => g.id === e.row.id)) S.goals.push(e.row); });
 }
 
 // ---------- 저장 (보낼 함) — 오프라인이어도 쌓아 두었다가 다시 보내요 ----------
-const OB = LS.get("b6:outbox", {});
-const obKey = (table, row) => `${table}|${table === "planner_days" ? row.day : row.id}`;
-const pending = (table, k) => !!OB[`${table}|${k}`];
-let flushT = null;
+const OB = LS.get("b6:outbox2", {});     // k → { table, row(마지막 내 값), base(그때 서버 값), at }
+{ const old = LS.get("b6:outbox", null); if (old) { Object.entries(old).forEach(([k, e]) => { if (e && e.row && !OB[k]) OB[k] = { table: e.table, row: e.row, base: null, at: Date.now() }; }); LS.set("b6:outbox2", OB); try { localStorage.removeItem("b6:outbox"); } catch (x) {} } }
+let flushT = null, obT = null;
+const saveOB = () => { clearTimeout(obT); obT = setTimeout(() => LS.set("b6:outbox2", OB), 300); };
+function schedule(ms = 650){ clearTimeout(flushT); flushT = setTimeout(flush, ms); }
 function queue(table, row){
   if (S.local) { LOCAL.save(table, { ...row, updated_at: new Date().toISOString() }); setSync("saved"); return; }
-  OB[obKey(table, row)] = { table, row: JSON.parse(JSON.stringify(row)), at: Date.now() };
-  LS.set("b6:outbox", OB);
-  setSync("saving");
-  clearTimeout(flushT); flushT = setTimeout(flush, 650);
+  const k = kOf(table, row);
+  OB[k] = { table, row, base: OB[k] ? OB[k].base : (BASE[k] || null), at: Date.now() };
+  saveOB(); setSync("saving"); schedule();
 }
 let flushing = false;
 async function flush(){
@@ -131,49 +195,78 @@ async function flush(){
   const keys = Object.keys(OB); if (!keys.length) { setSync("saved"); return; }
   if (!navigator.onLine) { setSync("offline"); return; }
   flushing = true;
-  const strip = r => { const o = { ...r, user_id: S.user.id }; delete o.created_at; delete o.updated_at; return o; };
-  try {
-    for (const table of ["planner_goals", "planner_days", "planner_blocks"]) {
-      const items = keys.filter(k => OB[k] && OB[k].table === table).map(k => ({ k, at: OB[k].at, row: OB[k].row }));
-      if (!items.length) continue;
-      let q;
-      if (table === "planner_days") q = sb.from(table).upsert(items.map(x => { const o = strip(x.row); delete o.id; return o; }), { onConflict: "user_id,day" }).select("id,day,updated_at");
-      else q = sb.from(table).upsert(items.map(x => strip(x.row)), { onConflict: "id" }).select("id,updated_at");
-      const { data, error } = await q;
-      if (error) {
-        if (table === "planner_blocks" && error.code === "23505") { await healBlocks(items); continue; }
-        throw error;
-      }
-      (data || []).forEach(r => { if (table === "planner_days" && S.days[r.day]) { S.days[r.day].id = r.id; S.days[r.day].updated_at = r.updated_at; } });
-      items.forEach(x => { if (OB[x.k] && OB[x.k].at === x.at) delete OB[x.k]; });
-      LS.set("b6:outbox", OB);
-    }
-    setSync(Object.keys(OB).length ? "saving" : "saved");
-    if (Object.keys(OB).length) { clearTimeout(flushT); flushT = setTimeout(flush, 400); }
-  } catch (e) {
-    console.warn("sync", e); setSync(navigator.onLine ? "error" : "offline");
-    clearTimeout(flushT); flushT = setTimeout(flush, 8000);
-  } finally { flushing = false; }
-}
-// 두 기기가 같은 칸에 동시에 새 블럭을 만든 경우: 서버 쪽 id를 이어받아 내 내용으로 덮어써요
-async function healBlocks(items){
-  for (const x of items) {
-    const r = x.row;
-    const { data } = await sb.from("planner_blocks").select("id").eq("day", r.day).eq("slot", r.slot).maybeSingle();
-    delete OB[x.k];
-    if (data && data.id !== r.id) {
-      const a = dayBlocks(r.day); if (a[r.slot] && a[r.slot].id === r.id) a[r.slot].id = data.id;
-      r.id = data.id; OB[obKey("planner_blocks", r)] = { table: "planner_blocks", row: r, at: Date.now() };
+  let failed = false;
+  // 목표 → 하루 → 블럭 순서 (블럭이 목표를 가리키니까)
+  const order = { planner_goals: 0, planner_days: 1, planner_blocks: 2 };
+  keys.sort((a, b) => order[OB[a].table] - order[OB[b].table]);
+  for (const k of keys) {
+    const e = OB[k]; if (!e) continue;
+    try { await sendOne(k, e); }
+    catch (err) {
+      if (e.table === "planner_blocks" && err && err.code === "23505") { try { await healBlock(k, e); } catch (x) { failed = true; } continue; }
+      console.warn("sync", err); failed = true;
     }
   }
-  LS.set("b6:outbox", OB);
+  flushing = false;
+  saveOB();
+  const left = Object.keys(OB).length;
+  setSync(failed ? (navigator.onLine ? "error" : "offline") : left ? "saving" : "saved");
+  if (left) schedule(failed ? 8000 : 400);
+}
+async function sendOne(k, e){
+  const table = e.table, at = e.at;
+  const row = localOf(table, k, e.row), base = baseOf(table, e, row), isNew = !e.base;
+  const snap = clone(row);
+  const fields = DATA_F[table].filter(f => !same(snap[f], base ? base[f] : undefined));
+  const inks = INK_F[table].map(f => ({ f, ...inkDiff(base && base[f], snap[f]) })).filter(x => x.add.length || x.del.length);
+  let updated = null;
+  if (fields.length || isNew) {
+    const p = { user_id: S.user.id };
+    if (table === "planner_days") p.day = snap.day; else p.id = snap.id;
+    if (table === "planner_blocks") { p.day = snap.day; p.slot = snap.slot; }
+    fields.forEach(f => p[f] = snap[f]);
+    const { data, error } = await sb.from(table).upsert(p, { onConflict: table === "planner_days" ? "user_id,day" : "id" }).select("updated_at").single();
+    if (error) throw error;
+    updated = data.updated_at;
+  }
+  for (const x of inks) {
+    const ar = (snap[x.f] && snap[x.f].ar) || (table === "planner_blocks" ? BLOCK_AR : x.f === "note_ink" ? NOTE_AR : FOCUS_AR);
+    const { data, error } = table === "planner_blocks"
+      ? await sb.rpc("planner_block_ink", { p_id: snap.id, p_day: snap.day, p_slot: snap.slot, p_add: x.add, p_del: x.del, p_ar: ar })
+      : await sb.rpc("planner_day_ink", { p_day: snap.day, p_field: x.f, p_add: x.add, p_del: x.del, p_ar: ar });
+    if (error) throw error;
+    updated = data || updated;
+  }
+  // 보낸 만큼 BASE를 앞으로
+  const nb = clone(base) || {};
+  if (table === "planner_days") nb.day = snap.day; else nb.id = snap.id;
+  if (table === "planner_blocks") nb.day = snap.day;
+  fields.forEach(f => nb[f] = clone(snap[f]));
+  inks.forEach(x => nb[x.f] = inkApply(nb[x.f], x.add, x.del, (snap[x.f] || {}).ar));
+  if (updated) nb.updated_at = updated;
+  BASE[k] = nb;
+  if (OB[k] && OB[k].at === at) delete OB[k]; else if (OB[k]) OB[k].base = nb;
+}
+// 두 기기가 같은 칸에 동시에 새 블럭을 만든 경우: 서버 쪽 블럭을 이어받아 내 내용을 합쳐요
+async function healBlock(k, e){
+  const row = localOf("planner_blocks", k, e.row);
+  const { data } = await sb.from("planner_blocks").select("*").eq("day", row.day).eq("slot", row.slot).maybeSingle();
+  if (!data || data.id === row.id) throw new Error("heal");
+  delete OB[k];
+  const merged = rebase("planner_blocks", data, row, baseOf("planner_blocks", e, row));
+  Object.keys(row).forEach(f => delete row[f]); Object.assign(row, merged);
+  const nk = kOf("planner_blocks", row);
+  BASE[nk] = clone(data);
+  OB[nk] = { table: "planner_blocks", row, base: BASE[nk], at: Date.now() };
+  ingest("planner_blocks", row);
+  if (S.view === "day" && row.day === S.day) paintBlocks();
 }
 async function delGoal(id){
   S.goals = S.goals.filter(g => g.id !== id);
-  S.goals.forEach(g => { if (g.parent_id === id) g.parent_id = null; });
+  S.goals.forEach(g => { if (g.parent_id === id) { g.parent_id = null; queue("planner_goals", g); } });
   Object.values(S.blocks).forEach(a => a.forEach(b => { if (b && b.goal_id === id) b.goal_id = null; }));
   if (S.local) { LOCAL.del("planner_goals", id); return; }
-  delete OB[`planner_goals|${id}`];
+  delete OB[`planner_goals|${id}`]; delete BASE[`planner_goals|${id}`]; saveOB();
   const { error } = await sb.from("planner_goals").delete().eq("id", id);
   if (error) toast("삭제하지 못했어요: " + error.message);
 }
@@ -186,21 +279,20 @@ function subscribe(){
   if (S.local || !sb || channel) return;
   channel = sb.channel("planner-" + S.user.id);
   ["planner_blocks", "planner_days", "planner_goals"].forEach(table => channel.on("postgres_changes", { event: "*", schema: "public", table, filter: `user_id=eq.${S.user.id}` }, p => onRemote(table, p)));
-  channel.subscribe();
+  channel.subscribe(st => { if (st === "SUBSCRIBED" && S.ready) refreshAll(); });   // 다시 연결되면 놓친 것 채우기
 }
 function onRemote(table, p){
-  if (p.eventType === "DELETE") { if (table === "planner_goals" && p.old && p.old.id) { S.goals = S.goals.filter(g => g.id !== p.old.id); paint(); } return; }
+  if (p.eventType === "DELETE") { if (table === "planner_goals" && p.old && p.old.id) { S.goals = S.goals.filter(g => g.id !== p.old.id); paintSoft(); } return; }
   const r = p.new; if (!r) return;
-  const k = table === "planner_days" ? r.day : r.id;
-  if (pending(table, k)) return;              // 내가 아직 보내는 중인 건 내 것이 최신
-  if (table === "planner_blocks") {
-    const old = (S.blocks[r.day] || []).find(b => b && b.id === r.id);
-    if (old && old.updated_at && r.updated_at && old.updated_at > r.updated_at) return;
-    ingest(table, r);
-    if (S.view === "day" && r.day === S.day) { paintBlocks(); return; }
-  } else ingest(table, r);
+  if (!ingestServer(table, r)) return;
+  if (table === "planner_blocks" && S.view === "day" && r.day === S.day) { paintBlocks(); return; }
   if (table === "planner_days" && S.view === "day" && r.day === S.day) { patchDay(); return; }
   paintSoft();
+}
+async function refreshAll(){
+  if (S.local || !S.user) return;
+  const months = [...S.months]; S.months.clear();
+  try { await Promise.all([loadGoals(), ...months.map(loadMonth), loadAround(S.day)]); paintSoft(); } catch (e) {}
 }
 
 // ---------- AI 코치 ----------
@@ -387,7 +479,7 @@ function blockHtml(i){
     </div>
     <div class="bf">
       <span class="sts">${Object.entries(STS).map(([k, t]) => `<button class="sb sb-${k}${st === k ? " on" : ""}" data-st="${k}" data-i="${i}">${t}</button>`).join("")}</span>
-      <select data-f="goal_id" data-i="${i}" aria-label="주간 목표">${goalOpts(b)}</select>
+      <span class="bf-r"><select data-f="goal_id" data-i="${i}" aria-label="주간 목표">${goalOpts(b)}</select>${empty && !(b && strokesOf(b.ink).length) ? "" : `<button class="clr" data-act="clear" data-i="${i}" title="블럭 비우기">비우기</button>`}</span>
       <label class="pdca"><b>C</b><input data-f="check_note" data-i="${i}" placeholder="한 줄 회고 — 어땠나요?" value="${esc(b && b.check_note)}" maxlength="80"></label>
       <label class="pdca"><b>A</b><input data-f="act_note" data-i="${i}" placeholder="다음엔 이렇게" value="${esc(b && b.act_note)}" maxlength="80"></label>
     </div>
@@ -664,6 +756,13 @@ document.addEventListener("click", e => {
     case "inkhide": Ink.setHidden(!Ink.hidden); break;
     case "inkpanel": S.inkPanel = !S.inkPanel; if (S.inkPanel && !Ink.mode) Ink.setMode(true); else if (!S.inkPanel) Ink.setMode(false); paint(); break;
     case "undo": Ink.undo(); break;
+    case "clear": {
+      const i = Number(A.i), row = (S.blocks[S.day] || [])[i]; if (!row) break;
+      if (!confirm(`${SLOTS[i]} 블럭을 비울까요? (글자·필기·회고 모두)`)) break;
+      Object.assign(row, { keyword: "", detail: "", time_hint: "", tag: "normal", status: "todo", goal_id: null, check_note: "", act_note: "", moved_to: null });
+      const sh = t.closest(".blk").querySelector(".sheet"); if (sh && sh._ink) sh._ink.clear(); else row.ink = { v: 1, ar: BLOCK_AR, strokes: [] };
+      queue("planner_blocks", row); paintBlocks(); toast("비웠어요 · 필기는 ↶로 되돌릴 수 있어요"); break;
+    }
     case "redo": Ink.redo(); break;
     case "toggle": { const i = Number(A.i); S.open.has(i) ? S.open.delete(i) : S.open.add(i); t.closest(".blk").classList.toggle("open"); break; }
     case "note": S.noteOpen = !S.noteOpen; LS.set("b6:noteOpen", S.noteOpen); paint(); break;
@@ -696,7 +795,8 @@ async function route(){
   const h = location.hash.slice(1) || "/", [path, qs] = h.split("?"), q = new URLSearchParams(qs || "");
   S.view = path.startsWith("/week") ? "week" : path.startsWith("/goals") ? "goals" : "day";
   if (q.get("d") && /^\d{4}-\d{2}-\d{2}$/.test(q.get("d"))) S.day = q.get("d");
-  else if (S.view === "day" && !q.get("d") && path === "/") S.day = S.day || today();
+  else if (S.view === "day" && path === "/") S.day = today();
+  S.autoDay = S.view === "day" && !q.get("d");
   S.inkPanel = false;
   if (S.user || S.local) {
     paint();
@@ -709,13 +809,15 @@ addEventListener("hashchange", route);
 let rz; addEventListener("resize", () => { clearTimeout(rz); rz = setTimeout(() => { if (document.body.dataset.layout !== layout() && !(document.activeElement && document.activeElement.matches("input,textarea"))) paint(); }, 200); });
 
 // 다시 돌아오면 최신으로 (실시간 연결이 끊겼을 때 대비)
-document.addEventListener("visibilitychange", async () => {
-  if (document.visibilityState !== "visible" || !S.user || S.local) return;
-  flush();
-  if (S.day !== today() && S.view === "day" && !location.hash.includes("d=")) S.day = today();
-  S.months.clear();
-  try { await Promise.all([loadAround(S.day), loadGoals()]); paintSoft(); } catch (e) {}
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState !== "visible") return;
+  rollDay();
+  if (!S.user || S.local) return;
+  flush(); refreshAll();
 });
+// 자정이 지나면 '오늘' 화면을 다음 날로 (날짜를 직접 고른 경우는 그대로)
+function rollDay(){ if (S.autoDay && S.view === "day" && S.day !== today()) { S.day = today(); route(); } }
+setInterval(rollDay, 60000);
 
 // ---------- 시작 ----------
 async function start(){

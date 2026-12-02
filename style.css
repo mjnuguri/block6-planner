@@ -94,6 +94,10 @@ body.ink-hidden .ink-layer { display: none; }
 body.inking .ink-surface { touch-action: none; cursor: crosshair; }
 body.inking .ink-surface :is(input, textarea) { pointer-events: none; }
 
+/* 필기가 있는 칸은 글자 크기를 폭에 정확히 비례(최소·최대 없음) → 아이폰에서도 손글씨와 글자 위치가 같아요 */
+.sheet.has-ink .kw { font-size: 4.6cqw; }
+.sheet.has-ink .dt { font-size: 3cqw; }
+.sheet.focus.has-ink input { font-size: 2.6cqw; }
 /* 종이 시트: 가로:세로 비율 고정 + 글자도 폭에 비례 → 기기마다 필기와 글자 위치가 같아요 */
 .sheet { container-type: inline-size; aspect-ratio: var(--ar); width: 100%; border-radius: 12px; overflow: hidden; }
 
@@ -171,6 +175,9 @@ body.inking .ink-surface :is(input, textarea) { pointer-events: none; }
 .sb { font-size: 11.5px; font-weight: 700; padding: 3px 8px; border-radius: 7px; color: var(--mute); white-space: nowrap; }
 .sb.on { background: var(--card); color: var(--text); box-shadow: 0 1px 2px rgba(0,0,0,.1); }
 .sb.on.sb-doing { color: var(--doing); } .sb.on.sb-done { color: var(--acc); } .sb.on.sb-moved { color: var(--core); }
+.bf-r { display: flex; gap: 6px; min-width: 0; }
+.clr { font-size: 11.5px; font-weight: 700; color: var(--mute); padding: 3px 8px; border-radius: 7px; white-space: nowrap; }
+.clr:hover { color: var(--core); background: var(--core-bg); }
 .bf select { font-size: 12px; color: var(--sub); min-width: 0; width: 100%; padding: 4px 6px; border-radius: 8px; background: var(--card2); }
 .pdca { grid-column: 1 / -1; display: flex; align-items: center; gap: 6px; font-size: 13px; border-bottom: 1px dashed var(--line); padding: 2px 0; }
 .pdca b { font-size: 10.5px; color: var(--bg); background: var(--sub); width: 17px; height: 17px; border-radius: 5px; display: grid; place-items: center; flex: none; }
