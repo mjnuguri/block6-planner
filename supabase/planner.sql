@@ -447,3 +447,6 @@ create policy "planner-pdf own read" on storage.objects for select to authentica
 create policy "planner-pdf own insert" on storage.objects for insert to authenticated with check (bucket_id = 'planner-pdf' and (storage.foldername(name))[1] = auth.uid()::text);
 create policy "planner-pdf own update" on storage.objects for update to authenticated using (bucket_id = 'planner-pdf' and (storage.foldername(name))[1] = auth.uid()::text);
 create policy "planner-pdf own delete" on storage.objects for delete to authenticated using (bucket_id = 'planner-pdf' and (storage.foldername(name))[1] = auth.uid()::text);
+
+-- 교재 책갈피: [{p: 쪽, t: 메모}]
+alter table public.planner_books add column if not exists bookmarks jsonb not null default '[]'::jsonb;

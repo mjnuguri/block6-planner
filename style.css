@@ -942,3 +942,49 @@ body[data-layout="phone"] .mc-dots i { width: 1.3cqw; height: 1.3cqw; }
   .onb-hero h2 { font-size: 19px; }
   .mbox.onbbox { padding: 16px; }
 }
+.rc-btn button { display: grid; justify-items: center; line-height: 1.15; }
+.rc-btn button small { font-size: 10px; font-weight: 600; opacity: .75; }
+
+/* 교재: 쪽 목록 · 책갈피 · 검색 */
+.rd-bar .ib.on { background: color-mix(in srgb, var(--acc) 18%, transparent); color: var(--text); }
+.rd-bm { filter: grayscale(1); opacity: .5; }
+.rd-bm.on { filter: none; opacity: 1; }
+.rd-side { position: fixed; top: 0; bottom: 0; left: 0; z-index: 45; width: min(300px, 86vw); display: flex; flex-direction: column; background: var(--card); border-right: 1px solid var(--line); box-shadow: 8px 0 30px rgba(0,0,0,.18); transform: translateX(-105%); transition: transform .22s ease; padding-top: env(safe-area-inset-top); }
+.rd-side.on { transform: none; }
+.rs-tabs { display: flex; gap: 4px; align-items: center; padding: 10px; border-bottom: 1px solid var(--line); }
+.rs-tabs button:not(.ib) { flex: 1; padding: 7px 4px; border-radius: 9px; font-size: 13px; font-weight: 700; color: var(--sub); }
+.rs-tabs button.on { background: var(--card2); color: var(--text); }
+.rs-th { flex: 1; overflow: auto; display: grid; grid-template-columns: repeat(2, 1fr); gap: 12px 10px; padding: 12px; align-content: start; }
+.th { display: grid; gap: 4px; justify-items: center; }
+.th-c { display: block; width: 100%; aspect-ratio: var(--ar); background: #fff; border-radius: 3px; box-shadow: 0 1px 4px rgba(0,0,0,.18); overflow: hidden; outline: 2px solid transparent; outline-offset: 2px; }
+.th-c canvas { width: 100%; height: 100%; display: block; }
+.th small { font-size: 11px; color: var(--mute); }
+.th.cur .th-c { outline-color: var(--acc); }
+.th.cur small { color: var(--text); font-weight: 800; }
+.rs-bm, .rs-res { flex: 1; overflow: auto; padding: 12px; display: grid; gap: 6px; align-content: start; }
+.rs-bmi { display: flex; align-items: center; gap: 6px; padding: 8px 10px; border-radius: 10px; background: var(--card2); }
+.rs-bmi .lnk { flex: 1; text-align: left; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rs-f { display: flex; gap: 6px; padding: 12px 12px 0; }
+.rs-f input { flex: 1; min-width: 0; padding: 8px 10px; border-radius: 10px; background: var(--card2); color: var(--text); font-size: 15px; }
+.rs-res .note { display: flex; gap: 6px; align-items: center; }
+.rs-hit { display: grid; gap: 2px; text-align: left; padding: 8px 10px; border-radius: 10px; background: var(--card2); font-size: 12.5px; }
+.rs-hit span { color: var(--sub); line-height: 1.4; }
+.rs-hit mark { background: #ffe066; color: #1d1d1f; border-radius: 3px; padding: 0 1px; }
+.pg-hl { position: absolute; z-index: 1; background: rgba(255, 214, 10, .42); border-radius: 2px; pointer-events: none; mix-blend-mode: multiply; }
+.rd-err { margin: 30px auto; max-width: 420px; display: grid; gap: 10px; padding: 20px; }
+
+/* 연속 공부 */
+.stk { display: inline-flex; align-items: baseline; gap: 2px; padding: 6px 10px; border-radius: 999px; border: 1px solid var(--line); background: var(--card); color: var(--mute); }
+.stk span { font-size: 15px; filter: grayscale(1); opacity: .5; align-self: center; }
+.stk b { font-size: 17px; font-weight: 900; }
+.stk small { font-size: 11px; font-weight: 700; }
+.stk.lit { color: var(--text); border-color: color-mix(in srgb, #ff8a1f 50%, var(--line)); background: color-mix(in srgb, #ff8a1f 10%, var(--card)); }
+.stk.lit span { filter: none; opacity: 1; }
+.stk-big { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+.stk-big > div { display: grid; justify-items: center; padding: 12px 6px; border-radius: 14px; background: var(--card2); text-align: center; }
+.stk-big b { font-size: 28px; font-weight: 900; }
+.stk-big small { font-size: 11.5px; color: var(--sub); }
+.stk-cal { display: grid; grid-template-rows: repeat(7, 1fr); grid-auto-flow: column; grid-auto-columns: 1fr; gap: 3px; }
+.stk-cal i { aspect-ratio: 1; border-radius: 3px; background: var(--line); }
+.stk-cal i.on { background: color-mix(in srgb, #ff8a1f calc(35% + var(--h) * 65%), var(--card)); }
+.stk-cal i.f { background: transparent; }
