@@ -224,3 +224,21 @@ end $$;
 -- 매분 알림 함수 실행: pg_cron + pg_net (비밀값이 들어가므로 일정 등록 SQL은 저장소에 두지 않아요)
 create extension if not exists pg_cron;
 create extension if not exists pg_net;
+
+-- ---------- AI 주간 회고 ----------
+create table if not exists public.planner_week_reviews (
+  user_id     uuid not null default auth.uid() references auth.users(id) on delete cascade,
+  week        date not null,                        -- 그 주 월요일
+  ai          jsonb not null default '{}'::jsonb,   -- AI가 만든 회고
+  note        text not null default '',             -- 내 한 줄 다짐
+  created_at  timestamptz not null default now(),
+  updated_at  timestamptz not null default now(),
+  primary key (user_id, week)
+);
+do $$
+begin
+  alter table public.planner_week_reviews enable row level security;
+  drop policy if exists "own rows" on public.planner_week_reviews;
+  create policy "own rows" on public.planner_week_reviews for all to authenticated using (auth.uid() = user_id) with check (auth.uid() = user_id);
+  grant select, insert, update, delete on public.planner_week_reviews to authenticated;
+end $$;

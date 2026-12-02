@@ -600,7 +600,7 @@ function calHtml(){
 }
 function reportHtml(mon){
   const w = weekStat(mon), wk = weekGoals(mon), max = Math.max(1, ...w.days.map(x => x.planned));
-  return `<section class="card report"><h3>이번 주 달성률 <small>${pd(mon).getMonth() + 1}/${pd(mon).getDate()} 주</small></h3>
+  return `<section class="card report"><h3>이번 주 달성률 <small>${pd(mon).getMonth() + 1}/${pd(mon).getDate()} 주</small>${S.view !== "week" ? `<a class="chip rv-link" href="#/week?d=${mon}">✦ AI 주간 회고</a>` : ""}</h3>
     <div class="kpis"><div><b>${pctTxt(w.done, w.planned)}</b><small>블럭 완료 ${w.done}/${w.planned}</small></div><div><b>${pctTxt(w.coreDone, w.core)}</b><small>★ 코어 사수 ${w.coreDone}/${w.core}</small></div><div><b>${w.moved}</b><small>내일로 미룸</small></div></div>
     ${focusRep(mon)}
     <div class="bars">${w.days.map(x => `<button data-go="${x.d}" class="${x.d === S.day ? "sel" : ""}"><span class="bar"><i style="height:${x.planned / max * 100}%"></i><em style="height:${x.done / max * 100}%"></em></span><small>${WD[pd(x.d).getDay()]}</small></button>`).join("")}</div>
@@ -637,7 +637,7 @@ function weekHtml(){
     <div class="wk-h"><button class="ib" data-goweek="${addD(mon, -7)}">‹</button><h2>${pd(mon).getMonth() + 1}월 ${pd(mon).getDate()}일 주</h2><button class="ib" data-goweek="${addD(mon, 7)}">›</button></div>
     <div class="wk-cols">
       <div>${grid}</div>
-      <aside>${reportHtml(mon)}${weekGoalEditor(mon)}</aside>
+      <aside>${reviewCardHtml(mon)}${reportHtml(mon)}${weekGoalEditor(mon)}</aside>
     </div></div>`;
 }
 function weekGoalEditor(mon){
@@ -1221,10 +1221,93 @@ async function openNotify(){ S.modal = "notify"; openModal(notifyHtml()); await 
 if ("serviceWorker" in navigator) navigator.serviceWorker.addEventListener("message", e => {
   if (e.data && e.data.type === "open") { const h = new URL(e.data.url, location.href).hash; if (h) { if (location.hash === h) route(); else location.hash = h; } }
 });
+// ---------- AI 주간 회고 ----------
+// 한 주의 블럭·회고·집중 시간을 AI에게 보내 패턴과 다음 주 제안을 받아요. 결과는 planner_week_reviews에 저장해요.
+S.reviews = {};     // 월요일 → { ai, note }
+S.revBusy = null;
+async function loadReview(mon){
+  if (S.local || !sb || !S.user || mon in S.reviews) return;
+  S.reviews[mon] = null;
+  const { data } = await sb.from("planner_week_reviews").select("ai,note,updated_at").eq("week", mon).maybeSingle();
+  S.reviews[mon] = data || null;
+}
+function weekPayload(mon){
+  const w = weekStat(mon), per = focusWeek(mon);
+  const slotRate = k => { let d = 0, p = 0; for (let i = 0; i < 7; i++) (S.blocks[addD(mon, i)] || []).forEach(b => { if (b && b.keyword.trim() && Math.floor(b.slot / 2) === k && b.status !== "moved") { p++; if (b.status === "done") d++; } }); return `완료 ${d}/${p}`; };
+  const days = Array.from({ length: 7 }, (_, i) => addD(mon, i)).map(d => {
+    const dd = S.days[d] || {};
+    return { d, wd: WD[pd(d).getDay()], mood: dd.mood || null, planned: !!dd.planned_at, reviewed: !!dd.reviewed_at, focus: dd.focus || "", review: dd.review || "",
+      blocks: (S.blocks[d] || []).filter(b => b && b.keyword.trim()).map(b => ({ slot: b.slot, keyword: b.keyword, tag: b.tag, status: b.status, plan: planMin(b), actual: Math.round(actualSec(b) / 60), check: b.check_note, act: b.act_note })) };
+  });
+  const goals = weekGoals(mon).map(g => { const u = goalUse(g, mon); return { title: g.title, target: g.target || 0, used: u.used, done: u.done }; });
+  return { mode: "planner_week", week: mon, days, goals,
+    stats: { done: w.done, planned: w.planned, core: w.core, coreDone: w.coreDone, moved: w.moved,
+      focusMin: Math.round(per.reduce((t, x) => t + x.act, 0) / 60), planMin: Math.round(per.reduce((t, x) => t + x.plan, 0) / 60), am: slotRate(0), pm: slotRate(1), ev: slotRate(2) } };
+}
+async function askWeek(mon){
+  if (S.local || !sb) { toast("AI 주간 회고는 로그인하면 쓸 수 있어요"); return; }
+  if (!weekStat(mon).planned) { toast("이번 주에 적힌 블럭이 없어요"); return; }
+  S.revBusy = mon; paintReview(mon);
+  try {
+    const r = await fetch(CFG.supabaseUrl + "/functions/v1/ai", { method: "POST", headers: { "Content-Type": "application/json", Authorization: "Bearer " + await token(), apikey: CFG.supabaseAnonKey }, body: JSON.stringify(weekPayload(mon)) });
+    const j = await r.json();
+    if (!r.ok) throw new Error(j.error || "AI가 응답하지 않았어요");
+    const note = (S.reviews[mon] && S.reviews[mon].note) || "";
+    S.reviews[mon] = { ai: { ...j.result, at: new Date().toISOString() }, note };
+    const { error } = await sb.from("planner_week_reviews").upsert({ user_id: S.user.id, week: mon, ai: S.reviews[mon].ai, note, updated_at: new Date().toISOString() }, { onConflict: "user_id,week" });
+    if (error) toast("회고를 저장하지 못했어요: " + error.message);
+  } catch (e) { toast("주간 회고를 만들지 못했어요: " + e.message); }
+  S.revBusy = null; paintReview(mon);
+}
+const wkLabel = mon => `${pd(mon).getMonth() + 1}/${pd(mon).getDate()}–${pd(addD(mon, 6)).getMonth() + 1}/${pd(addD(mon, 6)).getDate()}`;
+function reviewCardHtml(mon){
+  const R = S.reviews[mon], a = R && R.ai && R.ai.headline ? R.ai : null, busy = S.revBusy === mon;
+  if (S.local || !S.user) return `<section class="card wrev"><h3>✦ AI 주간 회고</h3><p class="note">로그인하면 한 주를 AI가 돌아보고 다음 주를 제안해 줘요.</p></section>`;
+  return `<section class="card wrev" id="wrev"><h3>✦ AI 주간 회고 <small>${wkLabel(mon)}</small></h3>
+    ${busy ? `<div class="wrev-busy"><span class="spin"></span>한 주를 돌아보는 중… (20초쯤)</div>`
+      : a ? `<button class="wrev-sum" data-act="rev-open" data-mon="${mon}"><b>“${esc(a.headline)}”</b><span>${esc(a.summary)}</span><em>자세히 보기 ›</em></button>`
+      : `<p class="note">블럭·회고·집중 시간을 보고 잘한 점, 반복되는 패턴, 다음 주 코어 블럭을 제안해 줘요.</p>`}
+    ${busy ? "" : `<div class="row"><span></span><button class="btn ${a ? "" : "ai"}" data-act="rev-ask" data-mon="${mon}">${a ? "다시 만들기" : "✦ 이번 주 회고 받기"}</button></div>`}
+  </section>`;
+}
+function weekRevHtml(mon){
+  const R = S.reviews[mon] || {}, a = R.ai || {}, nx = a.next || {}, nmon = addD(mon, 7);
+  const have = new Set(weekGoals(nmon).map(g => g.title.trim()));
+  const li = arr => (arr || []).map(x => `<li>${esc(x)}</li>`).join("");
+  return `<div class="rv">
+    <small class="rv-wk">${wkLabel(mon)} 주 · AI 주간 회고</small>
+    <h2>“${esc(a.headline)}”</h2>
+    <p class="rv-sum">${esc(a.summary)}</p>
+    ${(a.wins || []).length ? `<h4>👏 잘한 점</h4><ul class="rv-l good">${li(a.wins)}</ul>` : ""}
+    ${(a.patterns || []).length ? `<h4>🔍 발견한 패턴</h4><div class="rv-p">${a.patterns.map(p => `<div><b>${esc(p.title)}</b><span>${esc(p.detail)}</span></div>`).join("")}</div>` : ""}
+    ${(a.struggles || []).length ? `<h4>🌧 아쉬운 점</h4><ul class="rv-l bad">${li(a.struggles)}</ul>` : ""}
+    ${(a.goals || []).length ? `<h4>◆ 주간 목표</h4>${a.goals.map(g => `<p class="rv-g"><b>${esc(g.title)}</b> ${esc(g.comment)}</p>`).join("")}` : ""}
+    <h4>➜ 다음 주 (${wkLabel(nmon)})</h4>
+    ${(nx.keywords || []).length ? `<div class="rv-kw">${nx.keywords.map(k => have.has(k.trim()) ? `<span class="chip on">✓ ${esc(k)}</span>` : `<button class="chip" data-rvgoal="${esc(k)}" data-mon="${nmon}">+ ${esc(k)}</button>`).join("")}<small class="note">눌러서 다음 주 목표로 추가</small></div>` : ""}
+    ${(nx.core || []).length ? `<ul class="rv-l core">${li(nx.core)}</ul>` : ""}
+    ${(nx.tips || []).length ? `<ul class="rv-l tips">${li(nx.tips)}</ul>` : ""}
+    ${a.question ? `<blockquote class="rv-q">💭 ${esc(a.question)}</blockquote>` : ""}
+    <label class="rv-note"><span>나의 다짐</span><textarea data-rvnote="${mon}" rows="2" placeholder="다음 주에 바꿀 한 가지를 적어 보세요">${esc(R.note || "")}</textarea></label>
+    <div class="row"><small class="note">${a.at ? `${new Date(a.at).getMonth() + 1}/${new Date(a.at).getDate()} 만듦 · AI 분석이라 틀릴 수 있어요` : ""}</small><button class="btn primary" data-act="close">닫기</button></div>
+  </div>`;
+}
+function paintReview(mon){
+  const c = $("#wrev"); if (c) c.outerHTML = reviewCardHtml(mon);
+  if (S.modal === "review" && !S.revBusy) openModal(weekRevHtml(mon));
+  if (!S.revBusy && S.reviews[mon] && S.reviews[mon].ai && S.revOpenAfter === mon) { S.revOpenAfter = null; S.modal = "review"; openModal(weekRevHtml(mon)); $(".mbox").classList.add("wz"); }
+}
+let rvT;
+function saveRevNote(mon, v){
+  if (!S.reviews[mon]) S.reviews[mon] = { ai: {}, note: "" };
+  S.reviews[mon].note = v; clearTimeout(rvT);
+  rvT = setTimeout(() => sb.from("planner_week_reviews").upsert({ user_id: S.user.id, week: mon, ai: S.reviews[mon].ai || {}, note: v, updated_at: new Date().toISOString() }, { onConflict: "user_id,week" }).then(({ error }) => error && toast("저장하지 못했어요")), 700);
+}
+
 // ---------- 이벤트 ----------
 const app = document.getElementById("app");
 document.addEventListener("input", e => {
   const t = e.target;
+  if (t.dataset.rvnote) { saveRevNote(t.dataset.rvnote, t.value); return; }
   if (t.dataset.pp && S.pp) {
     const k = S.pp, P = Ink.pens[k];
     if (t.dataset.pp === "z") { P.z = Number(t.value); Ink.setPen(k, {}); }
@@ -1302,6 +1385,7 @@ document.addEventListener("click", e => {
   if (A.st) { setStatus(Number(A.i), A.st); return; }
   if (A.tmr) { timerClick(A); return; }
   if (A.smooth != null) { Ink.setSmooth(Number(A.smooth)); openModal(settingsHtml()); return; }
+  if (A.rvgoal) { addGoal("week", A.mon, A.rvgoal); toast(`다음 주 목표에 '${A.rvgoal}'를 넣었어요`); if (S.modal === "review") { openModal(weekRevHtml(addD(A.mon, -7))); $(".mbox").classList.add("wz"); } return; }
   if (A.nk) { const v = !(S.notify || NDEF)[A.nk]; saveNotify({ [A.nk]: v }); openModal(notifyHtml()); return; }
   if (A.tmode) { LS.set("b6:tmode", A.tmode); openModal(settingsHtml()); return; }
   if (A.place) { placeInbox(A.place); repaintWiz(); return; }
@@ -1327,6 +1411,8 @@ document.addEventListener("click", e => {
     case "shield": setShield(!Ink.shield); openModal(settingsHtml()); break;
     case "penpanel": { const k = Ink.tool.kind === "hl" ? "hl" : "pen"; if (S.pp) closePP(); else { if (Ink.tool.kind === "eraser") Ink.setTool({ kind: "pen" }); openPP(k); } break; }
     case "pp-x": closePP(); break;
+    case "rev-ask": S.revOpenAfter = A.mon; askWeek(A.mon); break;
+    case "rev-open": S.modal = "review"; openModal(weekRevHtml(A.mon)); $(".mbox").classList.add("wz"); break;
     case "notify": openNotify(); break;
     case "n-on": enablePush().then(() => S.modal === "notify" && openModal(notifyHtml())); break;
     case "n-off": disablePush().then(() => S.modal === "notify" && openModal(notifyHtml())); break;
@@ -1390,6 +1476,7 @@ async function route(){
     paint();
     try { await loadAround(S.day); } catch (e) { toast("불러오지 못했어요: " + e.message); }
     seedVisible();
+    if (S.view === "week") await loadReview(monday(S.day)).catch(() => {});
   }
   paint();
   if (S.view === "day") scrollTo(0, 0);

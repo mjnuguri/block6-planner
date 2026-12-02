@@ -92,9 +92,9 @@ Deno.serve(async (req) => {
   // 시세(지수·환율·관심 종목)는 AI를 쓰지 않아서 사용량에 세지 않아요
   // deno-lint-ignore no-explicit-any
   if (body.mode === "market") return market(body as any);
-  const MODES = ["report", "classify", "vision", "label", "bar", "quiz", "job_analyze", "mock_interview", "sec_brief", "receipt_scan", "fridge_recipe", "karaoke_pick", "wr_vision", "wr_patch", "hub_event_scan", "hub_insight", "jarvis", "live", "market_brief", "planner_coach"];
+  const MODES = ["report", "classify", "vision", "label", "bar", "quiz", "job_analyze", "mock_interview", "sec_brief", "receipt_scan", "fridge_recipe", "karaoke_pick", "wr_vision", "wr_patch", "hub_event_scan", "hub_insight", "jarvis", "live", "market_brief", "planner_coach", "planner_week"];
   const mode = MODES.includes(String(body.mode)) ? String(body.mode) : "chat";
-  const ONE_SHOT = ["classify", "vision", "label", "quiz", "job_analyze", "sec_brief", "receipt_scan", "fridge_recipe", "karaoke_pick", "wr_vision", "wr_patch", "hub_event_scan", "hub_insight", "jarvis", "live", "market_brief", "planner_coach"];
+  const ONE_SHOT = ["classify", "vision", "label", "quiz", "job_analyze", "sec_brief", "receipt_scan", "fridge_recipe", "karaoke_pick", "wr_vision", "wr_patch", "hub_event_scan", "hub_insight", "jarvis", "live", "market_brief", "planner_coach", "planner_week"];
   const messages = (Array.isArray(body.messages) ? body.messages : [])
     .filter((m) => (m.role === "user" || m.role === "assistant") && typeof m.content === "string")
     .slice(-20)
@@ -127,6 +127,7 @@ Deno.serve(async (req) => {
   if (mode === "live") return live(key, body);
   if (mode === "market_brief") return marketBrief(key, body);
   if (mode === "planner_coach") return plannerCoach(key, body);
+  if (mode === "planner_week") return plannerWeek(key, body);
 
   // 모의면접: tier "fast"면 Flash, 아니면(기본 "deep") GLM-5.3
   const deep = mode === "report" || (mode === "mock_interview" && body.tier !== "fast");
@@ -798,4 +799,54 @@ JSON 하나만 출력:
   const blocks = Array.from({ length: 6 }, (_, i) => { const b: any = result.blocks.find((x: any) => Number(x?.slot) === i) || result.blocks[i] || {};
     return { slot: i, keyword: clip(b.keyword, 40), detail: clip(b.detail, 120), tag: ["core", "normal", "rest"].includes(b.tag) ? b.tag : "normal", time_hint: clip(b.time_hint, 20), reason: clip(b.reason, 120) }; });
   return json({ result: { blocks, overflow: (Array.isArray(result.overflow) ? result.overflow : []).slice(0, 10).map((x: unknown) => clip(x, 60)), tip: clip(result.tip, 300) } });
+}
+
+// Inkday AI 주간 회고: 한 주의 블럭·회고·집중 시간을 보고 패턴과 다음 주 제안을 만들어요
+// deno-lint-ignore no-explicit-any
+async function plannerWeek(key: string, body: any) {
+  const SLOTS = ["오전1", "오전2", "오후1", "오후2", "저녁1", "저녁2"];
+  const ST: Record<string, string> = { todo: "안 함", doing: "진행중", done: "완료", moved: "내일로 미룸", skip: "못 함" };
+  const TG: Record<string, string> = { core: "★코어", normal: "일반", rest: "휴식" };
+  const days = (Array.isArray(body.days) ? body.days : []).slice(0, 7);
+  // deno-lint-ignore no-explicit-any
+  const lines = days.map((d: any) => {
+    // deno-lint-ignore no-explicit-any
+    const bl = (Array.isArray(d.blocks) ? d.blocks : []).slice(0, 6).filter((b: any) => b && b.keyword).map((b: any) =>
+      `  - ${SLOTS[Number(b.slot)] || "?"} ${TG[b.tag] || "일반"} "${clip(b.keyword, 40)}" → ${ST[b.status] || "안 함"}${b.plan ? ` · 계획 ${Number(b.plan)}분` : ""}${b.actual ? ` · 실제 ${Number(b.actual)}분` : ""}${b.check ? ` · 회고: ${clip(b.check, 80)}` : ""}${b.act ? ` · 다음엔: ${clip(b.act, 80)}` : ""}`);
+    return `${clip(d.d, 10)} ${clip(d.wd, 1)}요일${d.mood ? ` · 기분 ${Number(d.mood)}/5` : ""}${d.planned ? " · 아침계획✓" : ""}${d.reviewed ? " · 저녁회고✓" : ""}${d.focus ? `\n  오늘의 한 줄: ${clip(d.focus, 80)}` : ""}${d.review ? `\n  하루 회고: ${clip(d.review, 200)}` : ""}\n${bl.join("\n") || "  (블럭 없음)"}`;
+  });
+  // deno-lint-ignore no-explicit-any
+  const goals = (Array.isArray(body.goals) ? body.goals : []).slice(0, 12).map((g: any) => `- ${clip(g.title, 60)}: 목표 ${Number(g.target) || 0}블럭 · 배정 ${Number(g.used) || 0} · 완료 ${Number(g.done) || 0}`);
+  const st = body.stats || {};
+  const prompt = `너는 "Block 6" 플래너(하루를 6개의 큰 행동 블럭으로 나눔)의 주간 회고 코치야. 아래 한 주 기록을 보고 PDCA 관점에서 회고를 써.
+규칙:
+- 기록에 있는 사실만 근거로 써. 숫자·요일·블럭 이름을 구체적으로 짚어 (예: "오후 블럭 완료율이 30%로 가장 낮아요").
+- 비난하지 말고 따뜻하지만 솔직하게. 친절한 해요체, 문장은 짧게.
+- 기록이 적으면 적은 대로 솔직히 말하고, 다음 주에 기록을 늘리는 방법을 제안해.
+- 다음 주 제안은 실제로 블럭에 넣을 수 있게 행동형 키워드(12자 안팎)로.
+[주간 요약] ${clip(body.week, 10)} 주 · 블럭 완료 ${Number(st.done) || 0}/${Number(st.planned) || 0} · 코어 ${Number(st.coreDone) || 0}/${Number(st.core) || 0} · 내일로 미룸 ${Number(st.moved) || 0} · 집중 ${Number(st.focusMin) || 0}분(계획 ${Number(st.planMin) || 0}분)
+[시간대별] 오전 ${clip(st.am, 30)} · 오후 ${clip(st.pm, 30)} · 저녁 ${clip(st.ev, 30)}
+[주간 목표]
+${goals.join("\n") || "없음"}
+[날짜별 기록]
+${lines.join("\n") || "없음"}
+JSON 하나만 출력:
+{"headline":"이번 주를 한 줄로 (20자 안팎)","summary":"2~3문장 총평","wins":["잘한 점 (근거 포함)"],"patterns":[{"title":"발견한 패턴 (짧게)","detail":"근거 숫자와 함께 한두 문장"}],"struggles":["아쉬웠던 점과 이유"],"goals":[{"title":"주간 목표 이름","comment":"진행 평가 한 줄"}],"next":{"keywords":["다음 주 핵심 키워드"],"core":["다음 주 꼭 지킬 ★코어 블럭 제안 (언제 하면 좋은지 포함)"],"tips":["블럭 운영 팁"]},"question":"다음 주를 위해 스스로에게 던질 질문 하나"}
+- wins·struggles 최대 3개, patterns 최대 4개, next.keywords 최대 3개, next.core 최대 4개, next.tips 최대 3개. goals는 주간 목표가 있을 때만.`;
+  const model = Deno.env.get("ZAI_MODEL_REPORT") || "glm-5.3";
+  let { result, error, status } = await askJson(key, model, prompt, 6000);
+  if (!result || !result.headline) ({ result, error, status } = await askJson(key, FLASH(), prompt, 6000));
+  if (!result || !result.headline) return json({ error: "주간 회고를 만들지 못했어요. 잠시 뒤 다시 시도해 주세요.", status, detail: error }, 502);
+  const arr = (v: unknown, n: number, len = 160) => (Array.isArray(v) ? v : []).slice(0, n).map(x => clip(x, len)).filter(Boolean);
+  const nx = result.next || {};
+  return json({ result: {
+    headline: clip(result.headline, 60), summary: clip(result.summary, 500),
+    wins: arr(result.wins, 3), struggles: arr(result.struggles, 3),
+    // deno-lint-ignore no-explicit-any
+    patterns: (Array.isArray(result.patterns) ? result.patterns : []).slice(0, 4).map((p: any) => ({ title: clip(p?.title, 60), detail: clip(p?.detail, 240) })).filter((p: any) => p.title),
+    // deno-lint-ignore no-explicit-any
+    goals: (Array.isArray(result.goals) ? result.goals : []).slice(0, 12).map((g: any) => ({ title: clip(g?.title, 60), comment: clip(g?.comment, 160) })).filter((g: any) => g.title),
+    next: { keywords: arr(nx.keywords, 3, 30), core: arr(nx.core, 4), tips: arr(nx.tips, 3) },
+    question: clip(result.question, 160),
+  } });
 }
